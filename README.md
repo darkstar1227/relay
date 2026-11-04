@@ -173,6 +173,34 @@ Prefix commands with `!` to run them inline:
 | `relay warmup list` | Show configured warmup schedules |
 | `relay warmup pause` / `relay warmup resume` | Temporarily pause or resume warmups |
 
+## Codex CLI Accounts
+
+`relay codex` switches OpenAI Codex CLI logins. It is separate from Claude accounts: the same name can exist in both, and switching one never touches the other. Both ChatGPT and API-key logins work.
+
+| Command | Description |
+|---------|-------------|
+| `relay codex` | List Codex accounts and mark the active one (alias: `relay cx`) |
+| `relay codex <name\|#>` | Switch by name or index (also `relay codex switch <name\|#>`) |
+| `relay codex save <name>` | Save the current Codex login as `<name>` |
+| `relay codex add <name>` | Run `codex login` and save the result; extra args go to `codex login`, e.g. `--device-auth` |
+| `relay codex refresh <name>` | Log in again to replace an expired login; the new login must be the same account |
+| `relay codex rename <old> <new>` | Rename a Codex account |
+| `relay codex remove <name>` | Delete a Codex account; removing the active one switches to the next |
+
+Start by saving the login you already have, then add the others:
+
+```bash
+relay codex save personal
+relay codex add work
+relay codex personal
+```
+
+- Snapshots live in `~/.claude-relay/codex/credentials/` (chmod 600). Switching replaces `auth.json` in `$CODEX_HOME` (default `~/.codex`).
+- The active account is read from `auth.json` itself, so a direct `codex login` shows up correctly.
+- Before replacing `auth.json`, relay saves its refreshed tokens back to the owning account. If relay has no copy of the current login, it refuses to switch until you `relay codex save <name>` or `codex logout`.
+- Requires Codex's default file credential store: relay refuses to switch when `cli_auth_credentials_store` is `keyring`, `auto`, or `ephemeral`.
+- Running Codex sessions need a restart to pick up the switch (`codex resume --last`). Usage display and autoswitch stay Claude-only.
+
 ## Autoswitch
 
 relay can automatically switch accounts when a 5-hour usage threshold is hit.

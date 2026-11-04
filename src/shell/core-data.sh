@@ -102,6 +102,10 @@ PYEOF
       ;;
     provider-field) "${PY}" -c '{{python:provider_field.py}}' "$@" ;;
     provider-discover) "${PY}" -c '{{python:provider_discover.py}}' "$@" ;;
+    codex-identity) "${PY}" - "$@" <<'PYEOF'
+{{python:codex_identity.py}}
+PYEOF
+      ;;
     codex-models-get) "${PY}" -c '{{python:codex_models_get.py}}' "$@" ;;
     codex-models-set) "${PY}" -c '{{python:codex_models_set.py}}' "$@" ;;
     codex-model-pick) "${PY}" -c '{{python:codex_model_pick.py}}' "$@" ;;

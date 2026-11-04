@@ -36,6 +36,161 @@ test('listing heals order and numeric switch backs up the outgoing credential', 
   assert.equal(s.json('manual_switch').account, 'beta');
 });
 
+function codexJwt(email, user, account) {
+  const payload = { email, 'https://api.openai.com/auth': { chatgpt_user_id: user, chatgpt_account_id: account, chatgpt_plan_type: 'plus' } };
+  return `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`;
+}
+function codexAuth(email, generation = 1) {
+  const user = email.split('@')[0];
+  return { auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: codexJwt(email, user, `acct-${user}`), access_token: `secret-access-${user}-${generation}`, refresh_token: `secret-refresh-${user}-${generation}`, account_id: `acct-${user}` } };
+}
+function codexFixture(t) {
+  const s = sandbox(t);
+  const auth = path.join(s.home, '.codex/auth.json');
+  fs.mkdirSync(path.dirname(auth), { recursive: true });
+  return {
+    s, auth,
+    live: () => JSON.parse(fs.readFileSync(auth, 'utf8')),
+    setLive: data => fs.writeFileSync(auth, JSON.stringify(data)),
+    stored: name => s.json(`codex/credentials/${name}.json`),
+    // `codex login` writes the login named by a fixture file, as a real browser login would.
+    loginWrites: data => {
+      fs.writeFileSync(path.join(s.bin, 'codex'), `#!${process.execPath}\nconst fs=require('fs');fs.appendFileSync(process.env.HOME+'/codex-calls',JSON.stringify(process.argv.slice(2))+'\\n');${data ? `fs.writeFileSync(process.env.HOME+'/.codex/auth.json',${JSON.stringify(JSON.stringify(data))});` : ''}\n`, { mode: 0o755 });
+    },
+  };
+}
+
+test('codex switch restores the target and backs up the rotated outgoing tokens', t => {
+  const c = codexFixture(t);
+  c.setLive(codexAuth('one@example.test'));
+  ok(c.s.run(['codex', 'save', 'one']));
+  assert.equal(fs.statSync(path.join(c.s.state, 'codex/credentials/one.json')).mode & 0o777, 0o600);
+  c.setLive(codexAuth('two@example.test'));
+  ok(c.s.run(['codex', 'save', 'two']));
+
+  c.setLive(codexAuth('two@example.test', 2));
+  const switched = ok(c.s.run(['codex', 'one']));
+  assert.match(switched.text, /codex switched → one/);
+  assert.deepEqual(c.live(), codexAuth('one@example.test'));
+  assert.equal(fs.statSync(c.auth).mode & 0o777, 0o600);
+  assert.deepEqual(c.stored('two'), codexAuth('two@example.test', 2));
+
+  ok(c.s.run(['codex', '2']));
+  assert.deepEqual(c.live(), codexAuth('two@example.test', 2));
+  assert.match(ok(c.s.run(['codex', 'switch', '2'])).text, /Already on Codex account/);
+
+  const listed = ok(c.s.run(['cx']));
+  assert.match(listed.text, /▶ 2  two/);
+  assert.match(listed.text, /one@example\.test  plus/);
+  assert.doesNotMatch(listed.text + listed.stderr + switched.text, /secret-/);
+  assert.equal(fs.existsSync(path.join(c.s.home, '.claude/.credentials.json')), false);
+  assert.equal(fs.existsSync(path.join(c.s.state, 'current')), false);
+});
+
+test('codex switch refuses to overwrite a login relay has no copy of', t => {
+  const c = codexFixture(t);
+  c.setLive(codexAuth('one@example.test'));
+  ok(c.s.run(['codex', 'save', 'one']));
+  const unsaved = codexAuth('stranger@example.test');
+  c.setLive(unsaved);
+  assert.match(ok(c.s.run(['codex'])).text, /stranger@example\.test.*is not saved/);
+  const refused = c.s.run(['codex', 'one']);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /would be lost/);
+  assert.deepEqual(c.live(), unsaved);
+  fs.unlinkSync(c.auth);
+  ok(c.s.run(['codex', 'one']));
+  assert.deepEqual(c.live(), codexAuth('one@example.test'));
+});
+
+test('a direct codex login is attributed to the account it belongs to on the next switch', t => {
+  const c = codexFixture(t);
+  for (const who of ['one', 'two']) { c.setLive(codexAuth(`${who}@example.test`)); ok(c.s.run(['codex', 'save', who])); }
+  c.setLive(codexAuth('one@example.test', 7));
+  assert.match(ok(c.s.run(['codex'])).text, /▶ 1  one/);
+  ok(c.s.run(['codex', 'two']));
+  assert.deepEqual(c.stored('one'), codexAuth('one@example.test', 7));
+  assert.deepEqual(c.stored('two'), codexAuth('two@example.test'));
+});
+
+test('codex add logs in, keeps the previous login and detects a login that added nothing', t => {
+  const c = codexFixture(t);
+  c.setLive(codexAuth('one@example.test'));
+  c.loginWrites(codexAuth('two@example.test'));
+  assert.equal(c.s.run(['codex', 'add', 'two']).status, 1);
+  assert.equal(fs.existsSync(path.join(c.s.state, 'codex/credentials/two.json')), false);
+  ok(c.s.run(['codex', 'save', 'one']));
+  ok(c.s.run(['codex', 'add', 'two', '--device-auth']));
+  assert.deepEqual(c.stored('two'), codexAuth('two@example.test'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(c.s.home, 'codex-calls'), 'utf8').trim()), ['login', '--device-auth']);
+  assert.equal(fs.readFileSync(path.join(c.s.state, 'codex/order'), 'utf8'), 'one\ntwo\n');
+
+  c.loginWrites(codexAuth('two@example.test', 2));
+  const same = c.s.run(['codex', 'add', 'three']);
+  assert.equal(same.status, 1);
+  assert.match(same.stderr, /already saved as 'two'/);
+  assert.deepEqual(c.stored('two'), codexAuth('two@example.test', 2));
+
+  c.loginWrites(null);
+  const cancelled = c.s.run(['codex', 'add', 'four']);
+  assert.equal(cancelled.status, 1);
+  assert.match(cancelled.stderr, /did not complete/);
+});
+
+test('codex refresh replaces only the same account', t => {
+  const c = codexFixture(t);
+  for (const who of ['one', 'two']) { c.setLive(codexAuth(`${who}@example.test`)); ok(c.s.run(['codex', 'save', who])); }
+  c.loginWrites(codexAuth('one@example.test', 9));
+  ok(c.s.run(['codex', 'refresh', 'one']));
+  assert.deepEqual(c.stored('one'), codexAuth('one@example.test', 9));
+  c.loginWrites(codexAuth('stranger@example.test'));
+  const wrong = c.s.run(['codex', 'refresh', 'two']);
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /holds a different login/);
+  assert.deepEqual(c.stored('two'), codexAuth('two@example.test'));
+});
+
+test('codex remove moves off the active account; rename and name rules hold', t => {
+  const c = codexFixture(t);
+  for (const who of ['one', 'two']) { c.setLive(codexAuth(`${who}@example.test`)); ok(c.s.run(['codex', 'save', who])); }
+  ok(c.s.run(['codex', 'rename', 'two', 'renamed']));
+  assert.equal(fs.readFileSync(path.join(c.s.state, 'codex/order'), 'utf8'), 'one\nrenamed\n');
+  ok(c.s.run(['codex', 'remove', 'renamed'], 'n\n'));
+  assert.ok(c.stored('renamed'));
+  ok(c.s.run(['codex', 'rm', 'renamed'], 'y\n'));
+  assert.deepEqual(c.live(), codexAuth('one@example.test'));
+  assert.equal(fs.readFileSync(path.join(c.s.state, 'codex/order'), 'utf8'), 'one\n');
+  assert.match(ok(c.s.run(['codex', 'rm', 'one'], 'y\n')).text, /stays logged in/);
+  assert.deepEqual(c.live(), codexAuth('one@example.test'));
+  for (const bad of ['123', 'list', '../evil']) assert.equal(c.s.run(['codex', 'save', bad]).status, 1);
+  assert.equal(fs.readdirSync(path.join(c.s.state, 'codex/credentials')).length, 0);
+  assert.equal(c.s.run(['codex', 'missing']).status, 1);
+});
+
+test('codex honors CODEX_HOME, supports API keys and refuses non-file credential stores', t => {
+  const c = codexFixture(t);
+  const home = path.join(c.s.home, 'alt-codex');
+  fs.mkdirSync(home);
+  const extra = { CODEX_HOME: home };
+  const auth = path.join(home, 'auth.json');
+  fs.writeFileSync(auth, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-secret-aaaaaaaa' }));
+  ok(c.s.run(['codex', 'save', 'keyA'], '', extra));
+  fs.writeFileSync(auth, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-secret-bbbbbbbb' }));
+  ok(c.s.run(['codex', 'save', 'keyB'], '', extra));
+  const listed = ok(c.s.run(['codex'], '', extra)).text;
+  assert.match(listed, /▶ 2  keyB\s+API key/);
+  assert.doesNotMatch(listed, /sk-secret/);
+  ok(c.s.run(['codex', 'keyA'], '', extra));
+  assert.equal(JSON.parse(fs.readFileSync(auth)).OPENAI_API_KEY, 'sk-secret-aaaaaaaa');
+  assert.equal(fs.existsSync(c.auth), false);
+
+  fs.writeFileSync(path.join(home, 'config.toml'), 'model = "x"\ncli_auth_credentials_store = "keyring"\n');
+  const refused = c.s.run(['codex', 'keyB'], '', extra);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /cannot switch/);
+  assert.equal(JSON.parse(fs.readFileSync(auth)).OPENAI_API_KEY, 'sk-secret-aaaaaaaa');
+});
+
 test('interactive reorder preserves unspecified accounts and updates automation', t => {
   const s = sandbox(t);
   s.account('alpha'); s.account('beta'); s.account('gamma');

@@ -27,6 +27,11 @@ CLAUDE_JSON="${HOME}/.claude.json"
 CLAUDE_SETTINGS="${CLAUDE_DIR}/settings.json"
 REAL_CLAUDE=$(command -v claude 2>/dev/null || echo "")
 REAL_CODEX=$(command -v codex 2>/dev/null || echo "")
+CODEX_HOME_DIR="${CODEX_HOME:-${HOME}/.codex}"
+CODEX_AUTH="${CODEX_HOME_DIR}/auth.json"
+CODEX_RELAY_DIR="${RELAY_DIR}/codex"
+CODEX_CREDS_STORE="${CODEX_RELAY_DIR}/credentials"
+CODEX_ORDER_FILE="${CODEX_RELAY_DIR}/order"
 # macOS: /usr/bin/python3 uses the system TLS stack (correct certs);
 # /usr/local/bin/python3 (Homebrew/standalone) often lacks bundled certs → SSL failures
 if [[ "$(uname)" == "Darwin" ]] && [[ -x "/usr/bin/python3" ]]; then

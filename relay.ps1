@@ -470,6 +470,231 @@ function cmd_update {
     }
 }
 
+# ── Codex CLI accounts ────────────────────────────────────────────────────────
+# Snapshots of Codex's auth.json. No "current" pointer: the active account is the
+# snapshot with the same identity as the live auth.json.
+$CODEX_HOME_DIR = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
+$CODEX_AUTH     = Join-Path $CODEX_HOME_DIR "auth.json"
+$CODEX_STORE    = Join-Path (Join-Path $RELAY_DIR "codex") "credentials"
+
+function Get-CodexCreds($n) { Join-Path $CODEX_STORE "$n.json" }
+function Test-CodexAccount($n) { Test-Path (Get-CodexCreds $n) }
+function Get-CodexNames {
+    @(Get-ChildItem $CODEX_STORE -Filter "*.json" -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName } | Sort-Object)
+}
+
+# Returns @{Id; Label} for an auth file, or $null if it holds no usable login. Never exposes tokens.
+function Get-CodexIdentity($path) {
+    if (-not (Test-Path $path)) { return $null }
+    try { $d = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $d) { return $null }
+    $key = $d.OPENAI_API_KEY
+    if ($key -is [string] -and $key -and ($d.auth_mode -eq 'apikey' -or -not $d.tokens)) {
+        $tail = $key.Substring([Math]::Max(0, $key.Length - 8))
+        return @{ Id = "apikey:$tail"; Label = "API key" }
+    }
+    $claims = $null
+    try {
+        $part = ([string]$d.tokens.id_token).Split('.')[1].Replace('-', '+').Replace('_', '/')
+        $part = $part.PadRight($part.Length + ((4 - $part.Length % 4) % 4), '=')
+        $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part)) | ConvertFrom-Json
+    } catch {}
+    $auth = if ($claims) { $claims.'https://api.openai.com/auth' } else { $null }
+    $user = if ($auth -and $auth.chatgpt_user_id) { $auth.chatgpt_user_id } elseif ($auth -and $auth.user_id) { $auth.user_id } elseif ($claims) { $claims.sub } else { "" }
+    $acct = if ($auth -and $auth.chatgpt_account_id) { $auth.chatgpt_account_id } else { $d.tokens.account_id }
+    if (-not $user -and -not $acct) { return $null }
+    $label = if ($claims -and $claims.email) { $claims.email } else { "-" }
+    if ($auth -and $auth.chatgpt_plan_type) { $label = "$label  $($auth.chatgpt_plan_type)" }
+    @{ Id = "chatgpt:${user}:${acct}"; Label = $label }
+}
+
+function Get-CodexOwner($id) {
+    foreach ($n in Get-CodexNames) {
+        $i = Get-CodexIdentity (Get-CodexCreds $n)
+        if ($i -and $i.Id -eq $id) { return $n }
+    }
+    $null
+}
+
+function Copy-CodexAuth($src, $dst) {
+    $tmp = "$dst.tmp.$PID"
+    Copy-Item $src $tmp -Force
+    Move-Item $tmp $dst -Force
+}
+
+# Switching rewrites auth.json, which Codex ignores unless it stores credentials in a file.
+function Assert-CodexFileStore {
+    $config = Join-Path $CODEX_HOME_DIR "config.toml"
+    if ((Test-Path $config) -and (Select-String -Path $config -Quiet -Pattern '^\s*cli_auth_credentials_store\s*=\s*["''](keyring|auto|ephemeral)["'']')) {
+        fErr "Codex is not storing credentials in auth.json, so relay cannot switch them"
+        fLog "Set ${B}cli_auth_credentials_store = `"file`"${R} in $config, then log in again"
+        exit 1
+    }
+}
+
+function Assert-CodexName($name) {
+    if (-not $name) { fErr "usage: relay codex <add|save|refresh|remove> <name>"; exit 1 }
+    if ($name -notmatch '^[a-zA-Z0-9_-]+$') { fErr "name must contain only letters, numbers, underscores, or hyphens"; exit 1 }
+    if ($name -match '^\d+$') { fErr "name cannot be only digits — numbers select accounts by index"; exit 1 }
+    if (@('add','save','refresh','list','ls','switch','sw','use','remove','rm','del','rename','mv','help') -contains $name) {
+        fErr "'$name' is a relay codex command — pick a different name"; exit 1
+    }
+}
+
+# Save the live login back into its account before anything replaces it. A login
+# relay has no copy of would be lost for good, so refuse rather than overwrite it.
+function Save-CodexLive {
+    if (-not (Test-Path $CODEX_AUTH)) { return }
+    $live = Get-CodexIdentity $CODEX_AUTH
+    if (-not $live) { fErr "$CODEX_AUTH is not a readable Codex login — fix or remove it first"; exit 1 }
+    $owner = Get-CodexOwner $live.Id
+    if (-not $owner) {
+        fErr "The current Codex login ($($live.Label)) is not saved in relay and would be lost"
+        fLog "Save it: ${B}relay codex save <name>${R}, or discard it: ${B}codex logout${R}"
+        exit 1
+    }
+    Copy-CodexAuth $CODEX_AUTH (Get-CodexCreds $owner)
+}
+
+function Invoke-CodexSwitch($name) {
+    $target = Get-CodexIdentity (Get-CodexCreds $name)
+    if (-not $target) { fErr "Stored login for '$name' is unreadable — run: relay codex refresh $name"; exit 1 }
+    Save-CodexLive
+    $live = Get-CodexIdentity $CODEX_AUTH
+    if ($live -and $live.Id -eq $target.Id) { fOk "Already on Codex account '${B}${name}${R}'"; return }
+    if (-not (Test-Path $CODEX_HOME_DIR)) { New-Item -ItemType Directory $CODEX_HOME_DIR -Force | Out-Null }
+    Copy-CodexAuth (Get-CodexCreds $name) $CODEX_AUTH
+    Write-Host ""
+    Write-Host "  ${GR}${B}✓ codex switched -> ${name}${R}  ${D}$($target.Label)${R}"
+    Write-Host "  ${D}Restart running Codex sessions to apply. Resume: ${CY}codex resume --last${R}"
+    Write-Host ""
+}
+
+# Store the live login under <name>; each identity lives under exactly one name.
+function Save-CodexAs($name) {
+    $live = Get-CodexIdentity $CODEX_AUTH
+    if (-not $live) { fErr "No usable Codex login found in $CODEX_AUTH — log in first with: codex login"; exit 1 }
+    $owner = Get-CodexOwner $live.Id
+    if ($owner -and $owner -ne $name) {
+        Copy-CodexAuth $CODEX_AUTH (Get-CodexCreds $owner)
+        fErr "This login is already saved as '$owner' (its tokens were updated)"
+        fLog "To add a different account, sign out in the browser first, then retry"
+        exit 1
+    }
+    if (-not $owner -and (Test-CodexAccount $name) -and (Get-CodexIdentity (Get-CodexCreds $name))) {
+        fErr "'$name' holds a different login — this one ($($live.Label)) was not saved"
+        fLog "Save it under a new name: ${B}relay codex save <name>${R}"
+        exit 1
+    }
+    Copy-CodexAuth $CODEX_AUTH (Get-CodexCreds $name)
+}
+
+function Invoke-CodexLogin($loginArgs) {
+    if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
+        fErr "codex not found — install it with: npm i -g @openai/codex"; exit 1
+    }
+    $before = if (Test-Path $CODEX_AUTH) { [System.IO.File]::ReadAllText($CODEX_AUTH) } else { "" }
+    fWarn "Complete the login, then return to this terminal"
+    Write-Host ""
+    try { & codex login @loginArgs } catch {}
+    $after = if (Test-Path $CODEX_AUTH) { [System.IO.File]::ReadAllText($CODEX_AUTH) } else { "" }
+    if (-not $after) { fErr "No Codex login found after 'codex login'"; exit 1 }
+    if ($before -eq $after) { fErr "Login did not complete (auth.json unchanged)"; exit 1 }
+}
+
+function Show-CodexList {
+    $live = Get-CodexIdentity $CODEX_AUTH
+    fHdr "Codex accounts"
+    $names = Get-CodexNames
+    $i = 1
+    foreach ($n in $names) {
+        $id = Get-CodexIdentity (Get-CodexCreds $n)
+        $marker = if ($live -and $id -and $id.Id -eq $live.Id) { "${GR}>${R}" } else { " " }
+        $label = if ($id) { $id.Label } else { "unreadable" }
+        Write-Host ("  {0} ${D}{1}${R}  ${B}{2,-16}${R} ${D}{3}${R}" -f $marker, $i, $n, $label)
+        $i++
+    }
+    if ($names.Count -eq 0) { fLog "No Codex accounts yet — ${B}relay codex save <name>${R} or ${B}relay codex add <name>${R}" }
+    if ($live -and -not (Get-CodexOwner $live.Id)) { fWarn "Current login ($($live.Label)) is not saved — run: relay codex save <name>" }
+    Write-Host ""
+}
+
+function cmd_codex($argv) {
+    if (-not (Test-Path $CODEX_STORE)) { New-Item -ItemType Directory $CODEX_STORE -Force | Out-Null }
+    $argv = @($argv)
+    $sub  = if ($argv.Count -gt 0) { $argv[0] } else { "" }
+    $name = if ($argv.Count -gt 1) { $argv[1] } else { "" }
+    $more = if ($argv.Count -gt 2) { @($argv[2..($argv.Count - 1)]) } else { @() }
+    switch -Regex ($sub) {
+        '^(|list|ls)$' { Show-CodexList; return }
+        '^add$' {
+            Assert-CodexName $name; Assert-CodexFileStore
+            if (Test-CodexAccount $name) {
+                fWarn "Codex account '$name' already exists"
+                fLog "To log in again: ${B}relay codex refresh $name${R}"; return
+            }
+            fHdr "Add Codex account: $name"
+            Save-CodexLive; Invoke-CodexLogin $more; Save-CodexAs $name
+            fOk "Codex account '${B}${name}${R}' added  ${D}$((Get-CodexIdentity (Get-CodexCreds $name)).Label)${R}"
+            return
+        }
+        '^refresh$' {
+            if (-not $name) { fErr "usage: relay codex refresh <name>"; exit 1 }
+            if (-not (Test-CodexAccount $name)) { fErr "Codex account '$name' not found"; exit 1 }
+            Assert-CodexFileStore
+            fHdr "Refresh Codex account: $name"
+            Save-CodexLive; Invoke-CodexLogin $more; Save-CodexAs $name
+            fOk "Codex account '${B}${name}${R}' refreshed and active"
+            return
+        }
+        '^save$' {
+            Assert-CodexName $name; Assert-CodexFileStore
+            Save-CodexAs $name
+            fOk "Codex account '${B}${name}${R}' saved  ${D}$((Get-CodexIdentity (Get-CodexCreds $name)).Label)${R}"
+            return
+        }
+        '^(remove|rm|del)$' {
+            if (-not $name) { fErr "usage: relay codex remove <name>"; exit 1 }
+            if (-not (Test-CodexAccount $name)) { fErr "Codex account '$name' not found"; exit 1 }
+            Write-Host "  ${YL}Delete Codex account '${B}${name}${R}${YL}'? (y/N) ${R}" -NoNewline
+            if ((Read-Host) -notmatch '^[yY]$') { fLog "cancelled"; return }
+            $live = Get-CodexIdentity $CODEX_AUTH
+            $mine = Get-CodexIdentity (Get-CodexCreds $name)
+            if ($live -and $mine -and $live.Id -eq $mine.Id) {
+                $next = Get-CodexNames | Where-Object { $_ -ne $name } | Select-Object -First 1
+                if ($next) { Assert-CodexFileStore; Invoke-CodexSwitch $next }
+                else { fWarn "'$name' stays logged in to Codex until you run: codex logout" }
+            }
+            Remove-Item (Get-CodexCreds $name) -Force
+            fOk "Deleted Codex account '$name'"
+            return
+        }
+        '^(rename|mv)$' {
+            $old = $name
+            $new = if ($argv.Count -gt 2) { $argv[2] } else { "" }
+            if (-not $old -or -not $new) { fErr "usage: relay codex rename <old-name> <new-name>"; exit 1 }
+            Assert-CodexName $new
+            if (-not (Test-CodexAccount $old)) { fErr "Codex account '$old' not found"; exit 1 }
+            if (Test-CodexAccount $new) { fErr "Codex account '$new' already exists"; exit 1 }
+            Rename-Item (Get-CodexCreds $old) "$new.json"
+            fOk "Renamed Codex account '${B}${old}${R}' → '${B}${new}${R}'"
+            return
+        }
+    }
+    $target = if ($sub -match '^(switch|sw|use)$') { $name } else { $sub }
+    if (-not $target) { fErr "usage: relay codex switch <name|#>"; exit 1 }
+    if ($target -match '^\d+$') {
+        $names = Get-CodexNames
+        $idx = [int]$target
+        if ($idx -lt 1 -or $idx -gt $names.Count) { fErr "No Codex account at index $target"; Show-CodexList; exit 1 }
+        $target = $names[$idx - 1]
+    } elseif (-not (Test-CodexAccount $target)) {
+        fErr "Codex account '$target' not found"; Show-CodexList; exit 1
+    }
+    Assert-CodexFileStore
+    Invoke-CodexSwitch $target
+}
+
 function cmd_help {
     $ver = Get-RelayVersion
     Write-Host ""
@@ -487,6 +712,13 @@ function cmd_help {
         @("  relay rename <old> <new>","rename an account"),
         @("  relay remove <name>",     "delete an account"),
         @("  relay sessions",          "show all sessions"),
+        @("  relay codex",             "list Codex accounts (alias: cx)"),
+        @("  relay codex <index|name>","switch Codex account"),
+        @("  relay codex save <name>", "save current Codex login as named account"),
+        @("  relay codex add <name>",  "run codex login and save it"),
+        @("  relay codex refresh <name>","log in again to replace an expired login"),
+        @("  relay codex rename <old> <new>","rename a Codex account"),
+        @("  relay codex remove <name>","delete a Codex account"),
         @("  relay version",           "show current version"),
         @("  relay update",            "update to latest version"),
         @("  relay help",              "show this help")
@@ -516,6 +748,8 @@ switch ($Cmd.ToLower()) {
     "del"        { cmd_remove (Get-First $Rest) }
     "rename"     { cmd_rename (Get-First $Rest) (Get-Second $Rest) }
     "mv"         { cmd_rename (Get-First $Rest) (Get-Second $Rest) }
+    "codex"      { cmd_codex $Rest }
+    "cx"         { cmd_codex $Rest }
     "sessions"   { cmd_sessions }
     "sess"       { cmd_sessions }
     "version"    { cmd_version }

@@ -295,6 +295,30 @@ test('file readers match Python on valid metadata, optional fields and discovery
   assert.equal(ok(core('account-email', [f.file])), '\n');
 });
 
+test('codex-identity matches Python and never reveals tokens', t => {
+  const f = fixture(t);
+  const jwt = claims => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
+  const authClaim = 'https://api.openai.com/auth';
+  const cases = [
+    { auth_mode: 'chatgpt', tokens: { id_token: jwt({ email: 'fixture@example.test', [authClaim]: { chatgpt_user_id: 'u1', chatgpt_account_id: 'a1', chatgpt_plan_type: 'plus' } }), access_token: 'SECRET', refresh_token: 'SECRET' } },
+    { tokens: { id_token: jwt({ sub: 's1', email: '中文 \t x@example.test' }), account_id: 'a2', access_token: 'SECRET' } },
+    { tokens: { id_token: 'not-a-jwt', account_id: 'a3' } },
+    { auth_mode: 'apikey', OPENAI_API_KEY: 'SECRET-prefix-abcd1234', tokens: null },
+    { OPENAI_API_KEY: 'short' },
+    { tokens: {} }, {}, [],
+  ];
+  for (const value of cases) {
+    f.write(value);
+    const [a, b] = [core('codex-identity', [f.file]), python('codex_identity', [f.file])];
+    assert.equal(a.status, b.status, JSON.stringify(value));
+    assert.equal(a.stdout, b.stdout, JSON.stringify(value));
+    assert.doesNotMatch(a.stdout, /SECRET/);
+  }
+  fs.writeFileSync(f.file, 'corrupt');
+  assert.equal(core('codex-identity', [f.file]).status, 1);
+  assert.equal(python('codex_identity', [f.file]).status, 1);
+});
+
 test('configuration operations match Python and preserve unknown fields', t => {
   const f = fixture(t);
   const legacy = path.join(f.dir, 'legacy.json');

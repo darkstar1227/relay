@@ -23,6 +23,16 @@ cmd_help() {
   printf "  %-42s %s\n" "  relay continue [name]"    "optionally switch, then exec 'claude --continue' (alias: cont, c)"
   echo ""
 
+  printf "  ${B}Codex CLI accounts${R}\n"
+  printf "  %-42s %s\n" "  relay codex"                 "list Codex accounts, marking the active one (alias: cx)"
+  printf "  %-42s %s\n" "  relay codex <name|#>"        "switch Codex account by name or index (or: switch <name|#>)"
+  printf "  %-42s %s\n" "  relay codex save <name>"     "save the current Codex login as <name>"
+  printf "  %-42s %s\n" "  relay codex add <name>"      "run 'codex login' and save it (extra args go to codex login)"
+  printf "  %-42s %s\n" "  relay codex refresh <name>"  "log in again to replace an expired login"
+  printf "  %-42s %s\n" "  relay codex rename <old> <new>" "rename a Codex account"
+  printf "  %-42s %s\n" "  relay codex remove <name>"   "delete a Codex account (alias: rm, del)"
+  echo ""
+
   printf "  ${B}Listing & status${R}\n"
   printf "  %-42s %s\n" "  relay list"               "full account list with weekly usage (alias: ls)"
   printf "  %-42s %s\n" "    -f, --follow"           "live-refresh mode, redraws every 30s (Ctrl+C to exit)"

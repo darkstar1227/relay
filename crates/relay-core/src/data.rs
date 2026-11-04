@@ -29,6 +29,108 @@ fn env_required(name: &str) -> Result<String> {
     env::var(name).map_err(|_| "missing required environment variable")
 }
 
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(input.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in input.bytes().take_while(|b| *b != b'=') {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(digit);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
+}
+
+fn jwt_claims(token: &str) -> Value {
+    token
+        .split('.')
+        .nth(1)
+        .and_then(base64url_decode)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or(Value::Null)
+}
+
+fn label(value: Option<&Value>) -> String {
+    let joined = value
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.is_empty() {
+        "-".into()
+    } else {
+        joined
+    }
+}
+
+// Prints "<identity>\t<email>\t<plan>" for a Codex auth.json. Never prints tokens.
+fn codex_identity(data: &Value) -> Result<String> {
+    if !data.is_object() {
+        return Err("expected a Codex auth object");
+    }
+    let field = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let tokens = data
+        .get("tokens")
+        .filter(|t| t.is_object())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let has_tokens = tokens.as_object().is_some_and(|t| !t.is_empty());
+    let key = field(data, "OPENAI_API_KEY");
+    if !key.is_empty() && (field(data, "auth_mode") == "apikey" || !has_tokens) {
+        let chars: Vec<char> = key.chars().collect();
+        let tail: String = chars[chars.len().saturating_sub(8)..].iter().collect();
+        return Ok(format!("apikey:{tail}\tAPI key\t-"));
+    }
+    let claims = jwt_claims(&field(&tokens, "id_token"));
+    let auth = claims
+        .get("https://api.openai.com/auth")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let first = |candidates: [String; 3]| {
+        candidates
+            .into_iter()
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+    };
+    let user = first([
+        field(&auth, "chatgpt_user_id"),
+        field(&auth, "user_id"),
+        field(&claims, "sub"),
+    ]);
+    let account = first([
+        field(&auth, "chatgpt_account_id"),
+        field(&tokens, "account_id"),
+        String::new(),
+    ]);
+    if user.is_empty() && account.is_empty() {
+        return Err("no Codex login found");
+    }
+    Ok(format!(
+        "chatgpt:{user}:{account}\t{}\t{}",
+        label(claims.get("email")),
+        label(auth.get("chatgpt_plan_type"))
+    ))
+}
+
 fn provider_settings(run: bool) -> Result<()> {
     // Retain the existing shell environment boundary: secrets never enter argv.
     let prefix = if run { "RELAY_RUN" } else { "RELAY_PROVIDER" };
@@ -109,6 +211,9 @@ pub fn run(operation: &str, args: &[String]) -> Result<()> {
                 "{}",
                 text(value.pointer("/oauthAccount/emailAddress")).unwrap_or("")
             );
+        }
+        ("codex-identity", [path]) => {
+            println!("{}", codex_identity(&storage::read(Path::new(path))?)?);
         }
         ("read-version", [path]) => {
             let value = storage::read(Path::new(path))?;

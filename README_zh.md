@@ -4,6 +4,19 @@ Claude Code 多帳號快速切換工具。
 
 開發者：`relay` 是分組原始碼組合產物，請參閱[開發流程](docs/development.md)、[Rust core 進度](docs/development-rust-core.md)及[分階段 SRE](docs/reports/sre-stages.md)。Rust 目前是開發 opt-in，尚非正式套件預設 runtime。
 
+## Codex CLI 帳號切換
+
+`relay codex` 可切換 OpenAI Codex CLI 的登入，與 Claude 帳號完全分開。
+
+```bash
+relay codex save personal   # 把目前的 Codex 登入存成 personal
+relay codex add work        # 執行 codex login 並存成 work
+relay codex                 # 列出帳號並標示使用中的帳號
+relay codex personal        # 依名稱切換（也可用編號）
+```
+
+另有 `relay codex refresh <name>`、`rename <old> <new>`、`remove <name>`。若目前的登入尚未存進 relay，切換會被拒絕以免遺失；切換後需重新啟動執行中的 Codex session。詳見 [README](README.md#codex-cli-accounts)。
+
 ## 安裝
 
 ```bash

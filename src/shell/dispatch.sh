@@ -57,6 +57,7 @@ case "${CMD}" in
         esac ;;
       *) err "usage: relay proxy <init|start|stop|status|log|bridge> ..."; exit 1 ;;
     esac ;;
+  codex|cx)         cmd_codex "$@" ;;
   run)              cmd_run "$@" ;;
   sessions|sess)    cmd_sessions ;;
   autoswitch|as)    cmd_autoswitch "$@" ;;
