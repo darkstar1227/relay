@@ -50,8 +50,8 @@ function fHdr($t)  {
 }
 
 # ── Directory setup ───────────────────────────────────────────────────────────
-foreach ($d in @($CREDS_STORE, $META_STORE, $CLAUDE_DIR)) {
-    if (-not (Test-Path $d)) { New-Item -ItemType Directory $d -Force | Out-Null }
+foreach ($dir in @($CREDS_STORE, $META_STORE, $CLAUDE_DIR)) {
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory $dir -Force | Out-Null }
 }
 
 # ── Core helpers ──────────────────────────────────────────────────────────────
@@ -589,7 +589,7 @@ function Save-CodexAs($name) {
     Copy-CodexAuth $CODEX_AUTH (Get-CodexCreds $name)
 }
 
-function Invoke-CodexLogin($loginArgs) {
+function Invoke-CodexLogin([string[]]$loginArgs) {
     if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
         fErr "codex not found — install it with: npm i -g @openai/codex"; exit 1
     }
@@ -624,7 +624,7 @@ function cmd_codex($argv) {
     $argv = @($argv)
     $sub  = if ($argv.Count -gt 0) { $argv[0] } else { "" }
     $name = if ($argv.Count -gt 1) { $argv[1] } else { "" }
-    $more = if ($argv.Count -gt 2) { @($argv[2..($argv.Count - 1)]) } else { @() }
+    $more = @(if ($argv.Count -gt 2) { $argv[2..($argv.Count - 1)] })
     switch -Regex ($sub) {
         '^(|list|ls)$' { Show-CodexList; return }
         '^add$' {
