@@ -106,7 +106,11 @@ PYEOF
 {{python:codex_identity.py}}
 PYEOF
       ;;
-    codex-models-get) "${PY}" -c '{{python:codex_models_get.py}}' "$@" ;;
+    agy-identity) "${PY}" - "$@" <<'PYEOF'
+{{python:agy_identity.py}}
+PYEOF
+      ;;
+    codex-models-get)"${PY}" -c '{{python:codex_models_get.py}}' "$@" ;;
     codex-models-set) "${PY}" -c '{{python:codex_models_set.py}}' "$@" ;;
     codex-model-pick) "${PY}" -c '{{python:codex_model_pick.py}}' "$@" ;;
     account-email) "${PY}" - "$@" <<'PYEOF'

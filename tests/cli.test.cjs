@@ -191,6 +191,211 @@ test('codex honors CODEX_HOME, supports API keys and refuses non-file credential
   assert.equal(JSON.parse(fs.readFileSync(auth)).OPENAI_API_KEY, 'sk-secret-aaaaaaaa');
 });
 
+// agy keeps its Google login in the macOS Keychain as go-keyring's base64 encoding.
+function agyLogin(email, generation = 1) {
+  const user = email.split('@')[0];
+  const data = { token: { access_token: `secret-access-${user}-${generation}`, token_type: 'Bearer', refresh_token: `secret-refresh-${user}-${generation}`, expiry: '2026-12-08T00:00:00Z', expires_in: 3599 }, auth_method: 'consumer', id_token_email: email };
+  return 'go-keyring-base64:' + Buffer.from(JSON.stringify(data)).toString('base64');
+}
+function agyFixture(t) {
+  const s = sandbox(t);
+  // Never the real item: a test-only service name, held in a file-backed Keychain.
+  const svc = 'relay-test-gemini', acct = 'antigravity', key = `${svc}|${acct}`;
+  const extra = { RELAY_AGY_KEYCHAIN_SERVICE: svc, RELAY_AGY_PROCESS_NAME: 'agy' };
+  const store = path.join(s.home, 'keychain.json');
+  fs.writeFileSync(path.join(s.bin, 'security'), `#!${process.execPath}
+const fs = require('fs'), home = process.env.HOME, store = home + '/keychain.json';
+const args = process.argv.slice(2), arg = f => args[args.indexOf(f) + 1];
+fs.appendFileSync(home + '/security-calls', JSON.stringify(args) + '\\n');
+if (fs.existsSync(home + '/keychain-locked')) process.exit(51);
+let items = {}; try { items = JSON.parse(fs.readFileSync(store, 'utf8')); } catch {}
+const save = () => fs.writeFileSync(store, JSON.stringify(items));
+if (args[0] === '-i') {
+  for (const line of fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean)) {
+    const m = line.match(/^add-generic-password -U -s "([^"]*)" -a "([^"]*)" -w "([^"]*)"$/);
+    if (!m) process.exit(2);
+    items[m[1] + '|' + m[2]] = m[3];
+  }
+  save();
+} else if (args[0] === 'find-generic-password') {
+  const k = arg('-s') + '|' + arg('-a');
+  if (!(k in items)) process.exit(44);
+  process.stdout.write(items[k] + '\\n');
+} else if (args[0] === 'delete-generic-password') {
+  const k = arg('-s') + '|' + arg('-a');
+  if (!(k in items)) process.exit(44);
+  delete items[k]; save();
+} else process.exit(1);
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(s.bin, 'pgrep'), `#!${process.execPath}\nprocess.exit(require('fs').existsSync(process.env.HOME + '/agy-running') ? 0 : 1);\n`, { mode: 0o755 });
+  const items = () => { try { return JSON.parse(fs.readFileSync(store, 'utf8')); } catch { return {}; } };
+  return {
+    s, extra,
+    run: (args, input = '') => s.run(args, input, extra),
+    live: () => items()[key],
+    setLive: value => fs.writeFileSync(store, JSON.stringify({ ...items(), [key]: value })),
+    stored: name => fs.readFileSync(path.join(s.state, `agy/credentials/${name}.json`), 'utf8').trim(),
+    // Launching agy with no login signs in through the browser; the fixture decides which account.
+    signInAs: value => fs.writeFileSync(path.join(s.bin, 'agy'), `#!${process.execPath}
+const fs = require('fs'), store = process.env.HOME + '/keychain.json';
+fs.appendFileSync(process.env.HOME + '/agy-calls', JSON.stringify(process.argv.slice(2)) + '\\n');
+${value ? `let items = {}; try { items = JSON.parse(fs.readFileSync(store, 'utf8')); } catch {}
+items[${JSON.stringify(key)}] = ${JSON.stringify(value)}; fs.writeFileSync(store, JSON.stringify(items));` : ''}
+`, { mode: 0o755 }),
+  };
+}
+
+test('agy switch restores the target, backs up the outgoing login and keeps secrets out of output', t => {
+  const a = agyFixture(t);
+  a.setLive(agyLogin('one@example.test'));
+  assert.match(ok(a.run(['agy', 'save', 'one'])).text, /one@example\.test {2}consumer/);
+  assert.equal(fs.statSync(path.join(a.s.state, 'agy/credentials/one.json')).mode & 0o777, 0o600);
+  a.setLive(agyLogin('two@example.test'));
+  ok(a.run(['agy', 'save', 'two']));
+  assert.match(ok(a.run(['agy'])).text, /▶ 2  two/);
+
+  a.setLive(agyLogin('two@example.test', 2));
+  const switched = ok(a.run(['agy', 'one']));
+  assert.match(switched.text, /agy switched → one/);
+  assert.equal(a.live(), agyLogin('one@example.test'));
+  assert.equal(a.stored('two'), agyLogin('two@example.test', 2));
+  ok(a.run(['agy', '2']));
+  assert.equal(a.live(), agyLogin('two@example.test', 2));
+  assert.match(ok(a.run(['agy', 'switch', 'two'])).text, /Already on agy account 'two'/);
+  // The value reaches security only through stdin, never argv.
+  const calls = fs.readFileSync(path.join(a.s.home, 'security-calls'), 'utf8');
+  assert.ok(!calls.includes('secret-') && !calls.includes('go-keyring-base64:'));
+  assert.ok(!fs.existsSync(path.join(a.s.state, 'agy/.live')));
+  for (const out of [switched.stdout, switched.stderr]) assert.ok(!out.includes('secret-'));
+});
+
+test('agy switch refuses unsaved logins, a running agy and an unreadable Keychain', t => {
+  const a = agyFixture(t);
+  a.setLive(agyLogin('one@example.test'));
+  ok(a.run(['agy', 'save', 'one']));
+  a.setLive(agyLogin('stranger@example.test'));
+  assert.match(ok(a.run(['agy'])).text, /stranger@example\.test.*not saved/);
+  const unsaved = a.run(['agy', 'one']);
+  assert.equal(unsaved.status, 1);
+  assert.match(unsaved.stderr, /would be lost/);
+  assert.equal(a.live(), agyLogin('stranger@example.test'));
+
+  ok(a.run(['agy', 'save', 'stranger']));
+  fs.writeFileSync(path.join(a.s.home, 'agy-running'), '');
+  const running = a.run(['agy', 'one']);
+  assert.equal(running.status, 1);
+  assert.match(running.stderr, /agy is running/);
+  fs.rmSync(path.join(a.s.home, 'agy-running'));
+
+  // A locked Keychain is not "no login": nothing may be overwritten or deleted.
+  fs.writeFileSync(path.join(a.s.home, 'keychain-locked'), '');
+  const locked = a.run(['agy', 'one']);
+  assert.equal(locked.status, 1);
+  assert.match(locked.stderr, /Cannot read the agy login/);
+  const removeLocked = a.run(['agy', 'rm', 'stranger'], 'y\n');
+  assert.notEqual(removeLocked.status, 0);
+  assert.ok(fs.existsSync(path.join(a.s.state, 'agy/credentials/stranger.json')));
+  fs.rmSync(path.join(a.s.home, 'keychain-locked'));
+  assert.equal(a.live(), agyLogin('stranger@example.test'));
+
+  // Signed out entirely: switching simply restores the target.
+  a.setLive(undefined);
+  ok(a.run(['agy', 'one']));
+  assert.equal(a.live(), agyLogin('one@example.test'));
+});
+
+test('agy add signs in through agy, restores the previous login when nothing was added', t => {
+  const a = agyFixture(t);
+  a.setLive(agyLogin('one@example.test'));
+  ok(a.run(['agy', 'save', 'one']));
+  a.signInAs(agyLogin('two@example.test'));
+  assert.match(ok(a.run(['agy', 'add', 'two'])).text, /agy account 'two' added {2}two@example\.test/);
+  assert.equal(a.live(), agyLogin('two@example.test'));
+  assert.equal(a.stored('one'), agyLogin('one@example.test'));
+
+  a.signInAs(null);
+  const cancelled = a.run(['agy', 'add', 'three']);
+  assert.equal(cancelled.status, 1);
+  assert.match(cancelled.stderr, /No agy login found/);
+  assert.equal(a.live(), agyLogin('two@example.test'));
+  assert.ok(!fs.existsSync(path.join(a.s.state, 'agy/credentials/three.json')));
+
+  a.signInAs(agyLogin('one@example.test', 2));
+  const duplicate = a.run(['agy', 'add', 'again']);
+  assert.equal(duplicate.status, 1);
+  assert.match(duplicate.stderr, /already saved as 'one'/);
+  assert.equal(a.stored('one'), agyLogin('one@example.test', 2));
+
+  a.signInAs(agyLogin('two@example.test', 3));
+  ok(a.run(['agy', 'refresh', 'two']));
+  assert.equal(a.stored('two'), agyLogin('two@example.test', 3));
+});
+
+test('agy remove moves off the active account; rename and name rules hold', t => {
+  const a = agyFixture(t);
+  a.setLive(agyLogin('one@example.test'));
+  ok(a.run(['agy', 'save', 'one']));
+  a.setLive(agyLogin('two@example.test'));
+  ok(a.run(['agy', 'save', 'two']));
+  ok(a.run(['agy', 'rename', 'one', 'first']));
+  ok(a.run(['agy', 'rm', 'two'], 'n\n'));
+  assert.equal(a.live(), agyLogin('two@example.test'));
+  ok(a.run(['agy', 'rm', 'two'], 'y\n'));
+  assert.equal(a.live(), agyLogin('one@example.test'));
+  assert.equal(fs.readFileSync(path.join(a.s.state, 'agy/order'), 'utf8'), 'first\n');
+  for (const bad of ['123', 'list', '../x']) assert.equal(a.run(['agy', 'save', bad]).status, 1);
+  assert.equal(a.run(['agy', 'missing']).status, 1);
+});
+
+test('provider fast model maps Claude Code aliases to models the gateway serves', t => {
+  const s = sandbox(t);
+  ok(s.run(['provider', 'add', 'gw', '--base-url', 'http://127.0.0.1:4141', '--token', 'sk-local', '--model', 'big-model', '--fast-model', 'small-model', '--no-discover-models']));
+  assert.equal(s.json('providers/gw.json').fast_model, 'small-model');
+  assert.match(ok(s.run(['provider', 'list'])).text, /fast_model=small-model/);
+  ok(s.run(['run', 'gw']));
+  const env = JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env;
+  assert.equal(env.ANTHROPIC_MODEL, 'big-model');
+  assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'big-model');
+  assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'big-model');
+  assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'small-model');
+  assert.equal(env.ANTHROPIC_SMALL_FAST_MODEL, 'small-model');
+});
+
+test('proxy init --gemini and --chatgpt write a config and register a provider', t => {
+  const s = sandbox(t);
+  ok(s.run(['proxy', 'init', '--gemini']));
+  const cfg = fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8');
+  assert.match(cfg, /model: gemini\/gemini-2\.5-pro/);
+  assert.match(cfg, /os\.environ\/GEMINI_API_KEY/);
+  assert.equal(s.json('providers/gemini.json').fast_model, 'gemini-2.5-flash');
+  ok(s.run(['proxy', 'init', '--chatgpt', '--model', 'gpt-x']));
+  const both = fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8');
+  assert.match(both, /model: gemini\/gemini-2\.5-pro/);
+  assert.match(both, /chatgpt\/gpt-x[\s\S]*mode: responses/);
+  assert.equal(s.json('providers/chatgpt.json').model, 'gpt-x');
+  assert.notEqual(s.run(['proxy', 'init', '--chatgpt', '--model', 'gpt-y']).status, 0);
+  ok(s.run(['proxy', 'init', '--chatgpt', '--model', 'gpt-y', '--force']));
+  const re = fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8');
+  assert.match(re, /chatgpt\/gpt-y/); assert.doesNotMatch(re, /gpt-x/); assert.match(re, /gemini-2\.5-flash/);
+  assert.notEqual(s.run(['proxy', 'init', '--chatgpt']).status, 0);
+  assert.notEqual(s.run(['proxy', 'init', '--gemini', '--model', 'a b', '--force']).status, 0);
+});
+
+test('run --model and --pick choose which proxy model Claude Code starts with', t => {
+  const s = sandbox(t);
+  ok(s.run(['proxy', 'init', '--gemini']));
+  ok(s.run(['proxy', 'init', '--chatgpt', '--model', 'gpt-x']));
+  const env = () => JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env;
+  ok(s.run(['run', 'chatgpt', '--model', 'gemini-2.5-flash']));
+  assert.equal(env().ANTHROPIC_MODEL, 'gemini-2.5-flash');
+  ok(s.run(['run', 'gemini', '--pick'], '1\n'));
+  assert.equal(env().ANTHROPIC_MODEL, 'gpt-x');
+  ok(s.run(['run', 'gemini', '--model', 'gemini-2.5-pro', '--fast-model', 'gpt-x']));
+  assert.equal(env().ANTHROPIC_MODEL, 'gemini-2.5-pro');
+  assert.equal(env().ANTHROPIC_DEFAULT_HAIKU_MODEL, 'gpt-x');
+  assert.notEqual(s.run(['run', 'gemini', '--pick'], '9\n').status, 0);
+});
+
 test('interactive reorder preserves unspecified accounts and updates automation', t => {
   const s = sandbox(t);
   s.account('alpha'); s.account('beta'); s.account('gamma');

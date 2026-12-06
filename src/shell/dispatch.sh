@@ -43,7 +43,7 @@ case "${CMD}" in
     sub="${1:-}"
     [[ -n "${1:-}" ]] && shift
     case "${sub}" in
-      init)   cmd_proxy_init ;;
+      init)   cmd_proxy_init "$@" ;;
       start)  cmd_proxy_start "$@" ;;
       stop)   cmd_proxy_stop "$@" ;;
       status) cmd_proxy_status "$@" ;;
@@ -58,6 +58,7 @@ case "${CMD}" in
       *) err "usage: relay proxy <init|start|stop|status|log|bridge> ..."; exit 1 ;;
     esac ;;
   codex|cx)         cmd_codex "$@" ;;
+  agy)              cmd_agy "$@" ;;
   run)              cmd_run "$@" ;;
   sessions|sess)    cmd_sessions ;;
   autoswitch|as)    cmd_autoswitch "$@" ;;

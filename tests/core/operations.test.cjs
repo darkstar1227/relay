@@ -319,6 +319,29 @@ test('codex-identity matches Python and never reveals tokens', t => {
   assert.equal(python('codex_identity', [f.file]).status, 1);
 });
 
+test('agy-identity matches Python and never reveals tokens', t => {
+  const f = fixture(t);
+  const encode = value => 'go-keyring-base64:' + Buffer.from(JSON.stringify(value)).toString('base64');
+  const token = { access_token: 'SECRET', refresh_token: 'SECRET', token_type: 'Bearer' };
+  const cases = [
+    encode({ token, auth_method: 'consumer', id_token_email: 'Fixture@Example.test' }),
+    encode({ token: { refresh_token: 'SECRET' }, id_token_email: ' x@example.test ' }),
+    // Bytes that encode to "+" and "/" in standard base64.
+    encode({ token, auth_method: '\u00fb\u00ff>???', id_token_email: '\u4e2d@example.test' }),
+    JSON.stringify({ token, auth_method: 'workspace', id_token_email: 'plain@example.test' }),
+    encode({ token: {}, id_token_email: 'x@example.test' }),
+    encode({ token }), encode({ token: 'SECRET', id_token_email: 'x@example.test' }),
+    'go-keyring-base64:!!!', 'go-keyring-base64:' + Buffer.from('not json').toString('base64'), 'corrupt', '',
+  ];
+  for (const value of cases) {
+    fs.writeFileSync(f.file, value + '\n');
+    const [a, b] = [core('agy-identity', [f.file]), python('agy_identity', [f.file])];
+    assert.equal(a.status, b.status, value);
+    assert.equal(a.stdout, b.stdout, value);
+    assert.doesNotMatch(a.stdout, /SECRET/);
+  }
+});
+
 test('configuration operations match Python and preserve unknown fields', t => {
   const f = fixture(t);
   const legacy = path.join(f.dir, 'legacy.json');
@@ -380,6 +403,7 @@ test('provider and run settings keep secret values off argv and produce equivale
       [`${prefix}_BASE_URL`]: 'https://example.test/中文', [`${prefix}_TOKEN`]: 'fake "token" \\ $VALUE',
       [`${prefix}_MODEL`]: 'fixture-model', [`${prefix}_SUBAGENT_MODEL`]: 'sub',
       [`${prefix}_DISCOVER`]: '1', RELAY_PROVIDER_AGENT: 'codex',
+      [`${prefix}_FAST_MODEL`]: 'fast-fixture', RELAY_PROVIDER_MANAGED: 'fixture',
     };
     ok(core(run ? 'run-settings' : 'provider-add', [], '', { ...env, [variable]: f.file }));
     ok(python(run ? 'run_settings' : 'provider_add', [], { ...env, [variable]: legacy }));

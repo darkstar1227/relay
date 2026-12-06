@@ -76,6 +76,54 @@ fn label(value: Option<&Value>) -> String {
     }
 }
 
+// Prints "<identity>\t<email>\t<method>" for an agy (Antigravity CLI) login: the raw
+// Keychain value, "go-keyring-base64:<base64 JSON>" or plain JSON. Never prints tokens.
+fn agy_identity(raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    let data: Value = match raw.strip_prefix("go-keyring-base64:") {
+        Some(encoded) => {
+            let url_safe: String = encoded
+                .chars()
+                .map(|c| match c {
+                    '+' => '-',
+                    '/' => '_',
+                    '-' | '_' => '!',
+                    other => other,
+                })
+                .collect();
+            let bytes = base64url_decode(&url_safe).ok_or("invalid agy login encoding")?;
+            serde_json::from_slice(&bytes).map_err(|_| "invalid agy login JSON")?
+        }
+        None => serde_json::from_str(raw).map_err(|_| "invalid agy login JSON")?,
+    };
+    let field = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let token = data.get("token").cloned().unwrap_or(Value::Null);
+    let email = field(&data, "id_token_email");
+    let has_token = token.is_object()
+        && (!field(&token, "refresh_token").is_empty()
+            || !field(&token, "access_token").is_empty());
+    if !has_token || email.is_empty() {
+        return Err("no usable agy login");
+    }
+    let method = match field(&data, "auth_method") {
+        m if m.is_empty() => "-".to_string(),
+        m => m,
+    };
+    Ok(format!(
+        "google:{}\t{}\t{}",
+        email.to_lowercase(),
+        email,
+        method
+    ))
+}
+
 // Prints "<identity>\t<email>\t<plan>" for a Codex auth.json. Never prints tokens.
 fn codex_identity(data: &Value) -> Result<String> {
     if !data.is_object() {
@@ -159,6 +207,30 @@ fn provider_settings(run: bool) -> Result<()> {
             );
         }
     }
+    let fast_model = env::var(format!("{prefix}_FAST_MODEL")).unwrap_or_default();
+    if !fast_model.is_empty() {
+        if run {
+            // A non-Anthropic backend: point the opus/sonnet/haiku aliases and
+            // background requests at models the gateway actually serves.
+            for key in [
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+            ] {
+                object.insert(key.into(), Value::String(fast_model.clone()));
+            }
+            let model = env::var("RELAY_RUN_MODEL").unwrap_or_default();
+            if !model.is_empty() {
+                for key in [
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                ] {
+                    object.insert(key.into(), Value::String(model.clone()));
+                }
+            }
+        } else {
+            object.insert("fast_model".into(), Value::String(fast_model));
+        }
+    }
     if env::var(format!("{prefix}_DISCOVER")).unwrap_or_default() == "1" {
         if run {
             object.insert(
@@ -171,6 +243,10 @@ fn provider_settings(run: bool) -> Result<()> {
     }
     if !run && env::var("RELAY_PROVIDER_AGENT").unwrap_or_default() == "codex" {
         object.insert("agent".into(), Value::String("codex".into()));
+    }
+    let managed = env::var("RELAY_PROVIDER_MANAGED").unwrap_or_default();
+    if !run && !managed.is_empty() {
+        object.insert("managed".into(), Value::String(managed));
     }
     let value = if run {
         let mut outer = Map::new();
@@ -214,6 +290,10 @@ pub fn run(operation: &str, args: &[String]) -> Result<()> {
         }
         ("codex-identity", [path]) => {
             println!("{}", codex_identity(&storage::read(Path::new(path))?)?);
+        }
+        ("agy-identity", [path]) => {
+            let raw = std::fs::read_to_string(path).map_err(|_| "cannot read agy login")?;
+            println!("{}", agy_identity(&raw)?);
         }
         ("read-version", [path]) => {
             let value = storage::read(Path::new(path))?;

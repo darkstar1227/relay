@@ -17,6 +17,19 @@ relay codex personal        # 依名稱切換（也可用編號）
 
 另有 `relay codex refresh <name>`、`rename <old> <new>`、`remove <name>`。若目前的登入尚未存進 relay，切換會被拒絕以免遺失；切換後需重新啟動執行中的 Codex session。詳見 [README](README.md#codex-cli-accounts)。
 
+## agy（Antigravity CLI）帳號切換
+
+`relay agy` 可切換 Google Antigravity CLI（`agy`）的 Google 登入，與 Claude 帳號分開。目前僅支援 macOS（agy 把登入存在鑰匙圈）。
+
+```bash
+relay agy save personal   # 把目前的 agy 登入存成 personal
+relay agy add work        # agy 會開瀏覽器登入；選 work 帳號後結束 agy
+relay agy                 # 列出帳號並標示使用中的帳號
+relay agy personal        # 依名稱切換（也可用編號）
+```
+
+切換前請先結束所有 agy session，執行中的 agy 可能把記憶體中的 token 寫回，蓋掉切換結果，所以 relay 會拒絕。若目前的登入尚未存進 relay，或無法讀取鑰匙圈（例如已鎖定），切換也會被拒絕。另有 `relay agy refresh <name>`、`rename <old> <new>`、`remove <name>`。詳見 [README](README.md#agy-antigravity-cli-accounts)。
+
 ## 安裝
 
 ```bash

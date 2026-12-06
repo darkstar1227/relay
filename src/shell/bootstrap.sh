@@ -32,6 +32,15 @@ CODEX_AUTH="${CODEX_HOME_DIR}/auth.json"
 CODEX_RELAY_DIR="${RELAY_DIR}/codex"
 CODEX_CREDS_STORE="${CODEX_RELAY_DIR}/credentials"
 CODEX_ORDER_FILE="${CODEX_RELAY_DIR}/order"
+REAL_AGY=$(command -v agy 2>/dev/null || echo "")
+AGY_RELAY_DIR="${RELAY_DIR}/agy"
+AGY_CREDS_STORE="${AGY_RELAY_DIR}/credentials"
+AGY_ORDER_FILE="${AGY_RELAY_DIR}/order"
+# Where agy (Antigravity CLI) keeps its Google login in the macOS Keychain.
+# Overridable only so tests never touch the real item.
+AGY_KC_SVC="${RELAY_AGY_KEYCHAIN_SERVICE:-gemini}"
+AGY_KC_ACCT="${RELAY_AGY_KEYCHAIN_ACCOUNT:-antigravity}"
+AGY_PROC="${RELAY_AGY_PROCESS_NAME:-agy}"
 # macOS: /usr/bin/python3 uses the system TLS stack (correct certs);
 # /usr/local/bin/python3 (Homebrew/standalone) often lacks bundled certs → SSL failures
 if [[ "$(uname)" == "Darwin" ]] && [[ -x "/usr/bin/python3" ]]; then

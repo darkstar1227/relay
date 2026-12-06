@@ -1,7 +1,7 @@
 
 cmd_provider_add() {
   local name="${1:-}"
-  [[ -z "${name}" ]] && { err "usage: relay provider add <name> --base-url <url> --token <token> [--model <model>] [--subagent-model <model>] [--no-discover-models] [--codex]"; exit 1; }
+  [[ -z "${name}" ]] && { err "usage: relay provider add <name> --base-url <url> --token <token> [--model <model>] [--subagent-model <model>] [--fast-model <model>] [--no-discover-models] [--codex]"; exit 1; }
   shift
   case "${name}" in
     *[!a-zA-Z0-9_-]*) err "name must contain only letters, numbers, underscores, or hyphens"; exit 1 ;;
@@ -19,13 +19,14 @@ cmd_provider_add() {
   # Discovery defaults on: without a pinned --model there's nothing else to
   # route with, and with one it's still useful for `relay provider list` /
   # future switches, so opt-out (--no-discover-models) rather than opt-in.
-  local base_url="" token="" model="" subagent_model="" discover=1 agent="claude"
+  local base_url="" token="" model="" subagent_model="" fast_model="" discover=1 agent="claude"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --base-url) base_url="${2:-}"; shift 2 ;;
       --token) token="${2:-}"; shift 2 ;;
       --model) model="${2:-}"; shift 2 ;;
       --subagent-model) subagent_model="${2:-}"; shift 2 ;;
+      --fast-model) fast_model="${2:-}"; shift 2 ;;
       --discover-models) discover=1; shift ;;
       --no-discover-models) discover=0; shift ;;
       --codex) agent="codex"; shift ;;
@@ -55,6 +56,10 @@ cmd_provider_add() {
       warn "--subagent-model has no effect with --codex (Claude-Code-only) — ignoring"
       subagent_model=""
     fi
+    if [[ -n "${fast_model}" ]]; then
+      warn "--fast-model has no effect with --codex (Claude-Code-only) — ignoring"
+      fast_model=""
+    fi
   fi
 
   RELAY_PROVIDER_PATH="$(provider_file "${name}")" \
@@ -62,6 +67,7 @@ cmd_provider_add() {
   RELAY_PROVIDER_TOKEN="${token}" \
   RELAY_PROVIDER_MODEL="${model}" \
   RELAY_PROVIDER_SUBAGENT_MODEL="${subagent_model}" \
+  RELAY_PROVIDER_FAST_MODEL="${fast_model}" \
   RELAY_PROVIDER_DISCOVER="${discover}" \
   RELAY_PROVIDER_AGENT="${agent}" \
   _relay_data provider-add || return $?
@@ -76,16 +82,18 @@ cmd_provider_list() {
     warn "No providers configured — add one with: relay provider add <name> --base-url <url> --token <token>"
     return 0
   fi
-  local name base_url model subagent_model agent info
+  local name base_url model subagent_model fast_model agent info
   while IFS= read -r name; do
     [[ -z "${name}" ]] && continue
     base_url=$(_provider_field "${name}" base_url) || return $?
     model=$(_provider_field "${name}" model) || return $?
     subagent_model=$(_provider_field "${name}" subagent_model) || return $?
+    fast_model=$(_provider_field "${name}" fast_model) || return $?
     agent=$(_provider_field "${name}" agent) || return $?
     info="${base_url}"
     [[ -n "${model}" ]] && info="${info}  model=${model}"
     [[ -n "${subagent_model}" ]] && info="${info}  subagent_model=${subagent_model}"
+    [[ -n "${fast_model}" ]] && info="${info}  fast_model=${fast_model}"
     [[ "${agent}" == "codex" ]] && info="${info}  agent=codex"
     printf "    %-16s ${D}%s${R}\n" "${name}" "${info}"
   done <<< "${names}"

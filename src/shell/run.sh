@@ -16,9 +16,24 @@ _run_last_name_for_cwd() {
   [[ -f "${f}" ]] && cat "${f}"
 }
 
+# Lists the model names the local LiteLLM config serves and asks which to use.
+_run_pick_model() {
+  local models=() line
+  [[ -f "${PROXY_LITELLM_CONFIG}" ]] || { err "No LiteLLM config — run 'relay proxy init --gemini|--chatgpt' first" >&2; return 1; }
+  while IFS= read -r line; do models+=("${line}"); done < <(sed -n 's/^[[:space:]]*-[[:space:]]*model_name:[[:space:]]*//p' "${PROXY_LITELLM_CONFIG}")
+  [[ ${#models[@]} -gt 0 ]] || { err "No models listed in ${PROXY_LITELLM_CONFIG}" >&2; return 1; }
+  local i=1 m choice
+  for m in "${models[@]}"; do printf '    %d) %s\n' "${i}" "${m}" >&2; i=$((i+1)); done
+  printf '  Model [1-%d]: ' "${#models[@]}" >&2
+  read -r choice || return 1
+  case "${choice}" in ''|*[!0-9]*) err "Invalid choice" >&2; return 1 ;; esac
+  [[ "${choice}" -ge 1 && "${choice}" -le ${#models[@]} ]] || { err "Invalid choice" >&2; return 1; }
+  printf '%s' "${models[$((choice-1))]}"
+}
+
 cmd_run() {
   local name="${1:-}"
-  [[ -z "${name}" ]] && { err "usage: relay run <name> [--codex|--claude] [-- <args...>]"; exit 1; }
+  [[ -z "${name}" ]] && { err "usage: relay run <name> [--model <m>] [--fast-model <m>] [--pick] [--codex|--claude] [-- <args...>]"; exit 1; }
 
   case "${name}" in
     -c|--continue|-r|--resume)
@@ -32,11 +47,17 @@ cmd_run() {
       ;;
   esac
 
-  local agent_override=""
-  case "${1:-}" in
-    --codex) agent_override="codex"; shift ;;
-    --claude) agent_override="claude"; shift ;;
-  esac
+  local agent_override="" model_override="" fast_override="" pick=0
+  while :; do
+    case "${1:-}" in
+      --codex) agent_override="codex"; shift ;;
+      --claude) agent_override="claude"; shift ;;
+      --model) model_override="${2:-}"; [[ -z "${model_override}" ]] && { err "--model needs a value"; exit 1; }; shift 2 ;;
+      --fast-model) fast_override="${2:-}"; [[ -z "${fast_override}" ]] && { err "--fast-model needs a value"; exit 1; }; shift 2 ;;
+      --pick) pick=1; shift ;;
+      *) break ;;
+    esac
+  done
   [[ "${1:-}" == "--" ]] && shift
 
   if account_exists "${name}"; then
@@ -56,12 +77,18 @@ cmd_run() {
     [[ -z "${agent}" ]] && agent="claude"
 
     _run_record_last "${name}"
-    local base_url token model subagent_model discover settings_file
+    local base_url token model subagent_model fast_model discover settings_file
     base_url=$(_provider_field "${name}" base_url) || return $?
     token=$(_provider_field "${name}" auth_token) || return $?
     model=$(_provider_field "${name}" model) || return $?
     subagent_model=$(_provider_field "${name}" subagent_model) || return $?
+    fast_model=$(_provider_field "${name}" fast_model) || return $?
     discover=$(_provider_discover "${name}") || return $?
+    if [[ "${pick}" == 1 ]]; then
+      model_override=$(_run_pick_model) || exit 1
+    fi
+    [[ -n "${model_override}" ]] && model="${model_override}"
+    [[ -n "${fast_override}" ]] && fast_model="${fast_override}"
 
     if [[ "${agent}" == "codex" ]]; then
       require_codex
@@ -114,6 +141,7 @@ cmd_run() {
     RELAY_RUN_TOKEN="${token}" \
     RELAY_RUN_MODEL="${model}" \
     RELAY_RUN_SUBAGENT_MODEL="${subagent_model}" \
+    RELAY_RUN_FAST_MODEL="${fast_model}" \
     RELAY_RUN_DISCOVER="${discover}" \
     RELAY_RUN_SETTINGS_FILE="${settings_file}" \
     _relay_data run-settings || return $?

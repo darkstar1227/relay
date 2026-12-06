@@ -201,6 +201,32 @@ relay codex personal
 - Requires Codex's default file credential store: relay refuses to switch when `cli_auth_credentials_store` is `keyring`, `auto`, or `ephemeral`.
 - Running Codex sessions need a restart to pick up the switch (`codex resume --last`). Usage display and autoswitch stay Claude-only.
 
+## agy (Antigravity CLI) Accounts
+
+`relay agy` switches Google logins for Google's Antigravity CLI (`agy`). Like Codex accounts, it is separate from Claude accounts. It currently supports macOS only, where agy keeps its login in the Keychain.
+
+| Command | Description |
+|---------|-------------|
+| `relay agy` | List agy accounts and mark the active one |
+| `relay agy <name\|#>` | Switch by name or index (also `relay agy switch <name\|#>`) |
+| `relay agy save <name>` | Save the current agy login as `<name>` |
+| `relay agy add <name>` | Sign out of agy, launch it so you can sign in to another Google account, and save the result |
+| `relay agy refresh <name>` | Sign in again to replace an expired login; the new login must be the same account |
+| `relay agy rename <old> <new>` | Rename an agy account |
+| `relay agy remove <name>` | Delete an agy account; removing the active one switches to the next |
+
+```bash
+relay agy save personal
+relay agy add work      # agy opens a browser sign-in; pick the work account, then quit agy
+relay agy personal
+```
+
+- Quit every agy session first. A running agy keeps its token in memory and could write it back over the switch, so relay refuses while one runs.
+- agy has no login command: with no saved login it signs in on launch. `relay agy add` relies on this. If agy exits without a new login, relay restores the previous one. In the browser, make sure you pick the other account; it may auto-select the previous one.
+- Snapshots live in `~/.claude-relay/agy/credentials/` (chmod 600). Switching rewrites the Keychain item (service `gemini`, account `antigravity`) through `/usr/bin/security`, passing the login on stdin, never in argv.
+- The active account is read from the Keychain itself, by the login's email. Before switching, relay saves the current login back to its account. If relay has no copy of it, or cannot read the Keychain (for example, when locked), it refuses to switch.
+- Usage display and autoswitch stay Claude-only.
+
 ## Autoswitch
 
 relay can automatically switch accounts when a 5-hour usage threshold is hit.
@@ -270,6 +296,8 @@ relay provider remove mylitellm
 
 `--discover-models` lets Claude Code's `/model` picker show every model configured in your LiteLLM proxy's `config.yaml`, switchable live mid-session.
 
+For a gateway serving non-Claude models, add `--fast-model <model>`. `relay run` then points Claude Code's haiku and background requests at that model, and its opus/sonnet aliases at `--model`, so no request names a Claude model the gateway lacks. Gateway discovery only keeps model IDs containing `claude` or `anthropic`, so pair this with `--no-discover-models`.
+
 For a one-off session on a specific account or provider, without touching any global state:
 
 ```bash
@@ -318,6 +346,12 @@ Sessions live in `~/.claude/projects/` and are shared across all accounts — af
 
 ## Changelog
 
+### v3.1.0 — 2026-12-07
+- Add `relay agy` (macOS): switch Google accounts for the Antigravity CLI by snapshotting its Keychain login, with the same identity-matching model as `relay codex`. Refuses while `agy` is running or the Keychain is unreadable, and never prints tokens.
+- Add `relay proxy init --gemini` / `--chatgpt`: generate a LiteLLM config and register a provider so Claude Code can run on Gemini models or on LiteLLM's ChatGPT-subscription provider (ToS warning included). Both coexist in one proxy.
+- Add `relay run <provider> --model`, `--fast-model` and `--pick` to choose or mix proxy models per launch.
+- Add `provider add --fast-model` to map Claude Code's haiku/background requests to a separate model on non-Claude gateways (Python and Rust core).
+
 ### v3.0.1 — 2026-09-13
 - Fix `relay remove` leaving the account switcher on an empty account: deleting the currently active account now auto-switches to the next remaining account instead of just clearing state.
 - `relay remove` now also prunes the deleted account from `autoswitch.json`'s `order`/`thresholds`/`locks`, so the daemon never rotates onto a name with no credential file — warmup config is left untouched, so this never forces a warmup reconfigure.
@@ -333,7 +367,8 @@ Sessions live in `~/.claude/projects/` and are shared across all accounts — af
 
 ### v2.9.0 — 2026-09-06
 - Add `relay proxy` (alias `px`): manual-only local process supervisor for a LiteLLM proxy and a user-supplied "bridge" command — `init`/`start`/`stop`/`status`/`log`, plus `proxy bridge set-command '<cmd>'`. Never auto-started by the autoswitch daemon or any other relay command; no launchd/systemd registration, so nothing survives reboot without an explicit `relay proxy start` again.
-- `relay proxy init` scaffolds a local LiteLLM config template (including a commented-out example for LiteLLM's own "ChatGPT Subscription" provider, with an inline warning that bridging a personal ChatGPT/Codex login this way may violate OpenAI's Terms of Service) — relay does not fill that section in or implement any token-bridging logic itself; the bridge process is entirely user-supplied.
+- `relay proxy init --gemini [--model M] [--fast-model F] [--port P] [--force]` writes a LiteLLM config for Gemini models (key from `GEMINI_API_KEY`, never stored) and registers a `gemini` provider; `relay proxy init --chatgpt --model <name>` does the same for LiteLLM's ChatGPT-subscription provider (same ToS caveat; sign in once with LiteLLM's device-code login, which keeps its own token directory separate from your Codex CLI login). Then `relay proxy start litellm` and `relay run gemini` / `relay run chatgpt`. Pick any proxy model per launch with `relay run <provider> --model <name>` mix backends in one launch with `--model <main> --fast-model <background>` (e.g. a Gemini main model with a ChatGPT fast model), or pick interactively with `relay run <provider> --pick` (lists every model in the shared config, Gemini and ChatGPT together); inside Claude Code, `/model <name>` also switches to any model the proxy serves. Both can be set up and used at the same time: they share one LiteLLM process and config (assembled from per-backend fragments under `~/.claude-relay/proxy/backends/`), and `--force` only replaces the backend you name (or, if the config was hand-written, the whole file).
+- `relay proxy init` (no flag) scaffolds a local LiteLLM config template (including a commented-out example for LiteLLM's own "ChatGPT Subscription" provider, with an inline warning that bridging a personal ChatGPT/Codex login this way may violate OpenAI's Terms of Service) — relay does not fill that section in or implement any token-bridging logic itself; the bridge process is entirely user-supplied.
 
 ### v2.8.0 — 2026-09-06
 - **Removed** `relay provider use <name>` and `relay provider off` — the global "always-on" provider switch (which mutated `${CLAUDE_DIR}/settings.json`) is gone entirely. All provider usage now goes through `relay run <name>`, which never touches global state.

@@ -49,9 +49,8 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         "provider-field" | "provider-discover" | "access-token" | "format-json"
-        | "read-version" | "account-email" | "provider-add" | "run-settings" | "codex-identity" => {
-            data::run(operation, args)
-        }
+        | "read-version" | "account-email" | "provider-add" | "run-settings" | "codex-identity"
+        | "agy-identity" => data::run(operation, args),
         "reorder"
         | "lock-add"
         | "unlock"
