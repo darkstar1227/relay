@@ -15,6 +15,7 @@ The root `relay` is generated: edit `src/shell`, `src/python`, and `src/manifest
 - Credentials: macOS uses Keychain (service `Claude Code-credentials`); Linux uses `~/.claude/.credentials.json`. Relay's own per-account store lives at `~/.claude-relay/credentials/<name>.json`.
 - Account display/switch order is persisted in `~/.claude-relay/order` (one name per line, add-order) — this is the single source of truth for ordering; every listing/index/autoswitch-default path reads it instead of sorting filenames. Self-healing: stale entries are dropped and untracked credential files are appended automatically. Use `relay reorder` to change it.
 - LiteLLM provider mode: `~/.claude-relay/providers/<name>.json` (chmod 600, same convention as account credentials) stores `base_url`/`auth_token`/`model`/`discover_models`/`agent` for each configured LiteLLM proxy. There is no global "always-on" provider switch — all provider usage goes through `relay run <name>`, a one-off exec that never touches `${CLAUDE_DIR}/settings.json`: for an account it's switch-then-exec `claude`; for a provider it defaults to `claude --settings '<inline JSON>'` unless the provider's `agent` field (or a `--codex`/`--claude` override passed to `relay run`) selects Codex CLI instead, in which case it execs `codex` with `-c model_provider=...` TOML overrides and the auth token passed only via a child-process env var (`RELAY_CODEX_API_KEY`), never in argv. `relay provider add <name> --codex` sets `agent=codex` (requires `--model`; `--discover-models`/`--subagent-model` don't apply to Codex). An optional `fast_model` field (`--fast-model`) makes `relay run` map Claude Code's haiku/background requests to it and opus/sonnet to `model`, for gateways serving non-Claude models.
+- Proxy accounts (`relay proxy setup|account`, `src/shell/proxy.sh`): per-backend Gemini keys (`proxy/accounts/gemini/<name>.key`) and ChatGPT auth files (`proxy/accounts/chatgpt/<name>.json`, LiteLLM `chatgpt_auth_file`, separate from Codex CLI's login); `proxy/backends/<kind>.models` holds main/fast model; `_proxy_build_config` regenerates the LiteLLM config with `order:` per account plus router retry/cooldown for automatic failover. Keys go to LiteLLM via env only.
 - Codex accounts (`relay codex`, `src/shell/codex-accounts.sh`): snapshots of Codex's `auth.json` at `~/.claude-relay/codex/credentials/<name>.json`, independent of Claude accounts. There is no current-account pointer: the active account is the snapshot whose identity (`codex-identity` data operation, from the `id_token` claims or API key) matches the live `auth.json`. `relay.ps1` has its own port of this logic. Autoswitch and usage display do not cover Codex.
 - agy accounts (`relay agy`, `src/shell/agy-accounts.sh`): macOS only. agy keeps its Google login in the Keychain (service `gemini`, account `antigravity`, a go-keyring `go-keyring-base64:` value written via `/usr/bin/security`). Snapshots of that raw value live at `~/.claude-relay/agy/credentials/<name>.json`; the active account is the one whose `agy-identity` (login email) matches the live item. Writes go through `security -i` on stdin, never argv. A Keychain read failure other than exit 44 (not found) must be treated as unreadable, never as signed out. relay refuses while an `agy` process runs. Tests override `RELAY_AGY_KEYCHAIN_SERVICE` and `RELAY_AGY_PROCESS_NAME` and use a fake `security`; never touch the real item. No `relay.ps1` port.
 - Gotcha: on macOS, `relay` deliberately prefers `/usr/bin/python3` over a Homebrew python3 — the system Python uses the correct TLS cert store, Homebrew's often doesn't (see comment at `relay:19-25`).
@@ -81,13 +82,3 @@ Key routing rules:
 - Save progress → invoke /context-save
 - Resume context → invoke /context-restore
 - Author a backlog-ready spec/issue → invoke /spec
-
-<!-- OPENWIKI:START -->
-
-## OpenWiki
-
-This repository uses OpenWiki for recurring code documentation. Start with `openwiki/quickstart.md`, then follow its links to architecture, workflows, domain concepts, operations, integrations, testing guidance, and source maps.
-
-The scheduled OpenWiki GitHub Actions workflow refreshes the repository wiki. Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs and letting OpenWiki regenerate.
-
-<!-- OPENWIKI:END -->

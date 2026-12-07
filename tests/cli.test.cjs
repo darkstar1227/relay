@@ -388,12 +388,74 @@ test('run --model and --pick choose which proxy model Claude Code starts with', 
   const env = () => JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env;
   ok(s.run(['run', 'chatgpt', '--model', 'gemini-2.5-flash']));
   assert.equal(env().ANTHROPIC_MODEL, 'gemini-2.5-flash');
-  ok(s.run(['run', 'gemini', '--pick'], '1\n'));
+  ok(s.run(['run', 'gemini', '--pick'], '3\n'));
   assert.equal(env().ANTHROPIC_MODEL, 'gpt-x');
   ok(s.run(['run', 'gemini', '--model', 'gemini-2.5-pro', '--fast-model', 'gpt-x']));
   assert.equal(env().ANTHROPIC_MODEL, 'gemini-2.5-pro');
   assert.equal(env().ANTHROPIC_DEFAULT_HAIKU_MODEL, 'gpt-x');
   assert.notEqual(s.run(['run', 'gemini', '--pick'], '9\n').status, 0);
+});
+
+test('proxy accounts: guided add, ordered failover config, and key hygiene', t => {
+  const s = sandbox(t);
+  ok(s.run(['proxy', 'account', 'add', 'gemini', 'main'], 'AIza-fake-key-1\n'));
+  ok(s.run(['proxy', 'account', 'add', 'gemini', 'backup'], 'AIza-fake-key-2\n'));
+  assert.equal(fs.statSync(path.join(s.state, 'proxy/accounts/gemini/main.key')).mode & 0o777, 0o600);
+  assert.notEqual(s.run(['proxy', 'account', 'add', 'gemini', 'main'], 'x\n').status, 0);
+  assert.notEqual(s.run(['proxy', 'account', 'add', 'gemini', 'bad'], 'has space\n').status, 0);
+  const fakePy = path.join(s.bin, 'fake-litellm-python');
+  fs.writeFileSync(fakePy, '#!/bin/sh\nshift 2\nprintf \'{"access_token":"tok"}\' > "$1"\n', { mode: 0o755 });
+  const env = { RELAY_LITELLM_PYTHON: fakePy };
+  ok(s.run(['proxy', 'account', 'add', 'chatgpt', 'plus'], '', env));
+  ok(s.run(['proxy', 'init', '--gemini']));
+  ok(s.run(['proxy', 'init', '--chatgpt', '--model', 'gpt-x']));
+  const cfg = fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8');
+  assert.match(cfg, /RELAY_PROXY_GEMINI_MAIN[\s\S]*order: 1[\s\S]*RELAY_PROXY_GEMINI_BACKUP[\s\S]*order: 2/);
+  assert.match(cfg, /chatgpt_auth_file: .*accounts\/chatgpt\/plus\.json/);
+  assert.match(cfg, /enable_pre_call_checks: true/);
+  assert.ok(!cfg.includes('AIza-fake'));
+  assert.match(ok(s.run(['proxy', 'account', 'list'])).text, /main backup/);
+  ok(s.run(['proxy', 'account', 'remove', 'gemini', 'main'], 'y\n'));
+  assert.doesNotMatch(fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8'), /GEMINI_MAIN/);
+});
+
+test('proxy setup walks through sign-in, models and failover accounts', t => {
+  const s = sandbox(t);
+  const fake = path.join(s.bin, 'litellm');
+  fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // port, backend 1, name, key, add another? y, name, key, add another? n, models, done, no start
+  const input = ['4100', '1', 'one', 'AIza-a', 'y', 'two', 'AIza-b', 'n', '', '', '3', 'n', ''].join('\n');
+  ok(s.run(['proxy', 'setup'], input));
+  const cfg = fs.readFileSync(path.join(s.state, 'proxy/litellm-config.yaml'), 'utf8');
+  assert.match(cfg, /RELAY_PROXY_GEMINI_ONE[\s\S]*RELAY_PROXY_GEMINI_TWO/);
+  assert.match(cfg, /gemini\/gemini-2\.5-flash/);
+  assert.equal(s.json('providers/gemini.json').base_url, 'http://127.0.0.1:4100');
+});
+
+test('bare relay run lists accounts and providers, and picks up new providers', t => {
+  const s = sandbox(t);
+  s.account('alpha');
+  ok(s.run(['provider', 'add', 'gw', '--base-url', 'http://127.0.0.1:4141', '--token', 'sk-local', '--model', 'm1', '--no-discover-models']));
+  const strip = r => r.stderr.replace(/\x1b\[[0-9;]*m/g, '');
+  const menu = s.run(['run'], '9\n');
+  assert.notEqual(menu.status, 0);
+  assert.match(strip(menu), /1\) alpha[\s\S]*2\) gw/);
+  ok(s.run(['provider', 'add', 'gw2', '--base-url', 'https://example.test', '--token', 't', '--model', 'm2', '--no-discover-models']));
+  assert.match(strip(s.run(['run'], '9\n')), /3\) gw2/);
+  ok(s.run(['run'], '3\n'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env.ANTHROPIC_MODEL, 'm2');
+  ok(s.run(['run', '--model', 'zzz'], '2\n'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env.ANTHROPIC_MODEL, 'zzz');
+});
+
+test('run starts the local LiteLLM proxy when a provider points at it', t => {
+  const s = sandbox(t);
+  const calls = path.join(s.home, 'litellm-calls');
+  fs.writeFileSync(path.join(s.bin, 'litellm'), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 0\n`, { mode: 0o755 });
+  ok(s.run(['proxy', 'init', '--gemini', '--port', '4777']));
+  ok(s.run(['run', 'gemini'], '', { RELAY_PROXY_WAIT_SECONDS: '0' }));
+  for (let i = 0; i < 50 && !fs.existsSync(calls); i++) require('child_process').spawnSync('sleep', ['0.1']);
+  assert.match(fs.readFileSync(calls, 'utf8'), /--port 4777/);
 });
 
 test('interactive reorder preserves unspecified accounts and updates automation', t => {

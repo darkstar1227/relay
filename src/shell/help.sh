@@ -81,6 +81,8 @@ cmd_help() {
   echo ""
 
   printf "  ${B}Local proxies (manual)${R}\n"
+  printf "  %-42s %s\n" "  relay proxy setup"           "guided: sign in accounts (several per backend for auto-failover), pick models, start"
+  printf "  %-42s %s\n" "  relay proxy account add|list|remove"  "manage Gemini keys / ChatGPT logins used by the proxy"
   printf "  %-42s %s\n" "  relay proxy init"            "scaffold a local LiteLLM config template (alias: px)"
   printf "  %-42s %s\n" "  relay proxy init --gemini|--chatgpt"  "ready config + provider for Gemini / ChatGPT-login models (--model --fast-model --port --force)"
   printf "  %-42s %s\n" "  relay proxy start <name>"    "start litellm or bridge locally (never auto-started)"

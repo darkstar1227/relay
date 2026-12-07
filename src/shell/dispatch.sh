@@ -44,6 +44,8 @@ case "${CMD}" in
     [[ -n "${1:-}" ]] && shift
     case "${sub}" in
       init)   cmd_proxy_init "$@" ;;
+      setup)  cmd_proxy_setup ;;
+      account) cmd_proxy_account "$@" ;;
       start)  cmd_proxy_start "$@" ;;
       stop)   cmd_proxy_stop "$@" ;;
       status) cmd_proxy_status "$@" ;;
@@ -55,7 +57,7 @@ case "${CMD}" in
           set-command) cmd_proxy_bridge_set_command "$@" ;;
           *) err "usage: relay proxy bridge set-command '<cmd>'"; exit 1 ;;
         esac ;;
-      *) err "usage: relay proxy <init|start|stop|status|log|bridge> ..."; exit 1 ;;
+      *) err "usage: relay proxy <setup|init|account|start|stop|status|log|bridge> ..."; exit 1 ;;
     esac ;;
   codex|cx)         cmd_codex "$@" ;;
   agy)              cmd_agy "$@" ;;

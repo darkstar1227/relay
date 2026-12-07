@@ -31,9 +31,52 @@ _run_pick_model() {
   printf '%s' "${models[$((choice-1))]}"
 }
 
+# `relay run` with no name: one numbered list of every account and provider.
+# New providers (relay provider add / relay proxy setup) show up automatically.
+_run_menu() {
+  local items=() kinds=() n choice i=1
+  while IFS= read -r n; do [[ -n "${n}" ]] && { items+=("${n}"); kinds+=("account"); }; done < <(list_account_names)
+  while IFS= read -r n; do [[ -n "${n}" ]] && { items+=("${n}"); kinds+=("provider"); }; done < <(list_provider_names)
+  [[ ${#items[@]} -gt 0 ]] || { err "No accounts or providers yet — add one with 'relay add', 'relay provider add' or 'relay proxy setup'" >&2; return 1; }
+  hdr "relay run — pick a target" >&2
+  for n in "${items[@]}"; do
+    printf '    %d) %-18s %s\n' "${i}" "${n}" "${D}${kinds[$((i-1))]}${R}" >&2
+    i=$((i+1))
+  done
+  printf '  Choice [1-%d]: ' "${#items[@]}" >&2
+  read -r choice || return 1
+  case "${choice}" in ''|*[!0-9]*) err "Invalid choice" >&2; return 1 ;; esac
+  [[ "${choice}" -ge 1 && "${choice}" -le ${#items[@]} ]] || { err "Invalid choice" >&2; return 1; }
+  printf '%s' "${items[$((choice-1))]}"
+}
+
+# If a provider points at the local LiteLLM proxy and it is not running, start
+# it and wait for the port, so `relay run <provider>` just works.
+_run_ensure_proxy() {
+  local base_url="$1" port
+  case "${base_url}" in
+    http://127.0.0.1:*|http://localhost:*) port="${base_url##*:}"; port="${port%%/*}" ;;
+    *) return 0 ;;
+  esac
+  [[ -f "${PROXY_LITELLM_CONFIG}" ]] || return 0
+  (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null && return 0
+  command -v litellm >/dev/null 2>&1 || { warn "Local proxy on port ${port} is down and litellm is not installed"; return 0; }
+  log "Starting the local LiteLLM proxy on port ${port}…"
+  _proxy_pid_alive litellm || cmd_proxy_start litellm --port "${port}" >&2
+  local waited=0 limit="${RELAY_PROXY_WAIT_SECONDS:-30}"
+  while [[ "${waited}" -lt "${limit}" ]]; do
+    (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null && { ok "Proxy is ready"; return 0; }
+    sleep 1; waited=$((waited+1))
+  done
+  warn "Proxy not answering on port ${port} yet — check: relay proxy log litellm"
+  return 0
+}
+
 cmd_run() {
-  local name="${1:-}"
-  [[ -z "${name}" ]] && { err "usage: relay run <name> [--model <m>] [--fast-model <m>] [--pick] [--codex|--claude] [-- <args...>]"; exit 1; }
+  local name="${1:-}" from_menu=0
+  case "${name}" in
+    ''|--model|--fast-model|--pick|--codex|--claude|--) name=$(_run_menu) || exit 1; from_menu=1 ;;
+  esac
 
   case "${name}" in
     -c|--continue|-r|--resume)
@@ -43,7 +86,7 @@ cmd_run() {
       [[ -z "${name}" ]] && { err "No previous 'relay run <name>' recorded for this directory — run 'relay run <name>' once first"; exit 1; }
       ;;
     *)
-      shift
+      [[ "${from_menu}" == 1 ]] || shift
       ;;
   esac
 
@@ -84,6 +127,7 @@ cmd_run() {
     subagent_model=$(_provider_field "${name}" subagent_model) || return $?
     fast_model=$(_provider_field "${name}" fast_model) || return $?
     discover=$(_provider_discover "${name}") || return $?
+    _run_ensure_proxy "${base_url}"
     if [[ "${pick}" == 1 ]]; then
       model_override=$(_run_pick_model) || exit 1
     fi
