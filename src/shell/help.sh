@@ -54,6 +54,8 @@ cmd_help() {
 
   printf "  ${B}One-off runs${R}\n"
   printf "  %-42s %s\n" "  relay run <name>"           "one-off session on an account or provider, then exec claude"
+  printf "  %-42s %s\n" "  relay run"                  "launch Claude Code on the local proxy provider (auto-starts the proxy)"
+  printf "  %-42s %s\n" "  relay run --menu"           "choose from every account and provider"
   printf "  %-42s %s\n" "  relay run <name> -- <args>" "forward extra args to claude itself, e.g. -- --resume"
   printf "  %-42s %s\n" "  relay run <name> --codex"   "force Codex CLI for this run, regardless of the provider's stored agent"
   printf "  %-42s %s\n" "  relay run <name> --model <m> --fast-model <m>" "choose main/background models for this launch (may mix Gemini and ChatGPT)"
@@ -82,6 +84,7 @@ cmd_help() {
 
   printf "  ${B}Local proxies (manual)${R}\n"
   printf "  %-42s %s\n" "  relay proxy setup"           "guided: sign in accounts (several per backend for auto-failover), pick models, start"
+  printf "  %-42s %s\n" "  relay proxy install"         "install LiteLLM into relay's own venv (uses uv if present)"
   printf "  %-42s %s\n" "  relay proxy account add|list|remove"  "manage Gemini keys / ChatGPT logins used by the proxy"
   printf "  %-42s %s\n" "  relay proxy init"            "scaffold a local LiteLLM config template (alias: px)"
   printf "  %-42s %s\n" "  relay proxy init --gemini|--chatgpt"  "ready config + provider for Gemini / ChatGPT-login models (--model --fast-model --port --force)"

@@ -48,7 +48,8 @@ _proxy_acct_env() {
 }
 _proxy_litellm_python() {
   if [[ -n "${RELAY_LITELLM_PYTHON:-}" ]]; then printf '%s' "${RELAY_LITELLM_PYTHON}"; return 0; fi
-  local bin shebang; bin=$(command -v litellm) || return 1
+  [[ -x "${LITELLM_VENV}/bin/python" ]] && ! command -v litellm >/dev/null 2>&1 && { printf '%s' "${LITELLM_VENV}/bin/python"; return 0; }
+  local bin shebang; bin=$(litellm_bin) || return 1
   shebang=$(head -1 "${bin}" 2>/dev/null); shebang="${shebang#\#!}"
   [[ -x "${shebang%% *}" ]] && printf '%s' "${shebang%% *}"
 }
@@ -219,6 +220,11 @@ cmd_proxy_setup() {
   log "Add or remove accounts later: relay proxy account add|list|remove  (restart the proxy afterwards)"
 }
 
+cmd_proxy_install() {
+  if litellm_bin >/dev/null; then ok "LiteLLM is already available: $(litellm_bin)"; return 0; fi
+  litellm_install
+}
+
 cmd_proxy_account() {
   local sub="${1:-}"; [[ -n "${1:-}" ]] && shift
   local kind name
@@ -340,7 +346,7 @@ cmd_proxy_start() {
         _af=$(_proxy_acct_file gemini "${_an}")
         export "$(_proxy_acct_env "${_an}")=$(cat "${_af}")"
       done < <(_proxy_acct_names gemini)
-      nohup litellm --config "${PROXY_LITELLM_CONFIG}" --port "${port}" > "${PROXY_LITELLM_LOG}" 2>&1 &
+      nohup "$(litellm_bin)" --config "${PROXY_LITELLM_CONFIG}" --port "${port}" > "${PROXY_LITELLM_LOG}" 2>&1 &
       disown
       echo $! > "${PROXY_LITELLM_PID}"
       ok "Started litellm on port ${port} (pid $(cat "${PROXY_LITELLM_PID}")) — log: ${PROXY_LITELLM_LOG}"

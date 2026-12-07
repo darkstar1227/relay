@@ -60,7 +60,7 @@ _run_ensure_proxy() {
   esac
   [[ -f "${PROXY_LITELLM_CONFIG}" ]] || return 0
   (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null && return 0
-  command -v litellm >/dev/null 2>&1 || { warn "Local proxy on port ${port} is down and litellm is not installed"; return 0; }
+  litellm_ensure || { warn "Local proxy on port ${port} is down and LiteLLM is not installed — run: relay proxy install"; return 0; }
   log "Starting the local LiteLLM proxy on port ${port}…"
   _proxy_pid_alive litellm || cmd_proxy_start litellm --port "${port}" >&2
   local waited=0 limit="${RELAY_PROXY_WAIT_SECONDS:-30}"
@@ -72,10 +72,28 @@ _run_ensure_proxy() {
   return 0
 }
 
+# Bare `relay run`: the provider that fronts the local LiteLLM proxy. Prefers
+# the one last run in this directory, else the first; none -> empty output.
+_run_default_target() {
+  local n u first="" last; last=$(_run_last_name_for_cwd)
+  while IFS= read -r n; do
+    [[ -z "${n}" ]] && continue
+    u=$(_provider_field "${n}" base_url) || continue
+    case "${u}" in http://127.0.0.1:*|http://localhost:*) ;; *) continue ;; esac
+    [[ "${n}" == "${last}" ]] && { printf '%s' "${n}"; return 0; }
+    [[ -z "${first}" ]] && first="${n}"
+  done < <(list_provider_names)
+  printf '%s' "${first}"
+}
+
 cmd_run() {
   local name="${1:-}" from_menu=0
   case "${name}" in
-    ''|--model|--fast-model|--pick|--codex|--claude|--) name=$(_run_menu) || exit 1; from_menu=1 ;;
+    --menu) name=$(_run_menu) || exit 1; from_menu=1; shift ;;
+    ''|--model|--fast-model|--pick|--codex|--claude|--)
+      name=$(_run_default_target)
+      [[ -z "${name}" ]] && { name=$(_run_menu) || exit 1; }
+      from_menu=1 ;;
   esac
 
   case "${name}" in

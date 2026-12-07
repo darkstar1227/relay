@@ -432,20 +432,24 @@ test('proxy setup walks through sign-in, models and failover accounts', t => {
   assert.equal(s.json('providers/gemini.json').base_url, 'http://127.0.0.1:4100');
 });
 
-test('bare relay run lists accounts and providers, and picks up new providers', t => {
+test('bare relay run launches Claude Code on the local proxy provider; --menu lists everything', t => {
   const s = sandbox(t);
   s.account('alpha');
+  ok(s.run(['provider', 'add', 'other', '--base-url', 'https://example.test', '--token', 't', '--model', 'm2', '--no-discover-models']));
+  assert.notEqual(s.run(['run'], '').status, 0);   // no local proxy provider -> falls back to the list, nothing chosen
   ok(s.run(['provider', 'add', 'gw', '--base-url', 'http://127.0.0.1:4141', '--token', 'sk-local', '--model', 'm1', '--no-discover-models']));
+  const env = () => JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env;
+  ok(s.run(['run'], ''));
+  assert.equal(env().ANTHROPIC_MODEL, 'm1');
+  assert.equal(env().ANTHROPIC_BASE_URL, 'http://127.0.0.1:4141');
+  ok(s.run(['run', '--model', 'zzz'], ''));
+  assert.equal(env().ANTHROPIC_MODEL, 'zzz');
   const strip = r => r.stderr.replace(/\x1b\[[0-9;]*m/g, '');
-  const menu = s.run(['run'], '9\n');
+  const menu = s.run(['run', '--menu'], '9\n');
   assert.notEqual(menu.status, 0);
-  assert.match(strip(menu), /1\) alpha[\s\S]*2\) gw/);
-  ok(s.run(['provider', 'add', 'gw2', '--base-url', 'https://example.test', '--token', 't', '--model', 'm2', '--no-discover-models']));
-  assert.match(strip(s.run(['run'], '9\n')), /3\) gw2/);
-  ok(s.run(['run'], '3\n'));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env.ANTHROPIC_MODEL, 'm2');
-  ok(s.run(['run', '--model', 'zzz'], '2\n'));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, 'agent-call.json'))).settings.env.ANTHROPIC_MODEL, 'zzz');
+  assert.match(strip(menu), /1\) alpha[\s\S]*2\) gw[\s\S]*3\) other/);
+  ok(s.run(['run', '--menu'], '3\n'));
+  assert.equal(env().ANTHROPIC_MODEL, 'm2');
 });
 
 test('run starts the local LiteLLM proxy when a provider points at it', t => {
@@ -456,6 +460,24 @@ test('run starts the local LiteLLM proxy when a provider points at it', t => {
   ok(s.run(['run', 'gemini'], '', { RELAY_PROXY_WAIT_SECONDS: '0' }));
   for (let i = 0; i < 50 && !fs.existsSync(calls); i++) require('child_process').spawnSync('sleep', ['0.1']);
   assert.match(fs.readFileSync(calls, 'utf8'), /--port 4777/);
+});
+
+test('proxy install builds a relay-owned venv with uv and later commands find it', t => {
+  const s = sandbox(t);
+  const venv = path.join(s.home, 'venv');
+  fs.writeFileSync(path.join(s.bin, 'uv'), `#!/bin/sh
+if [ "$1" = venv ]; then mkdir -p "$2/bin"; printf '#!/bin/sh\\n' > "$2/bin/python"; chmod +x "$2/bin/python"; exit 0; fi
+if [ "$1" = pip ]; then d=$(dirname "$4"); printf '#!/bin/sh\\nexit 0\\n' > "$d/litellm"; chmod +x "$d/litellm"; exit 0; fi
+exit 1
+`, { mode: 0o755 });
+  const env = { RELAY_LITELLM_VENV: venv, PATH: s.bin + path.delimiter + '/usr/bin:/bin' };
+  assert.ok(!fs.existsSync(path.join(venv, 'bin/litellm')));
+  const inst = ok(s.run(['proxy', 'install'], '', env));
+  assert.ok(fs.existsSync(path.join(venv, 'bin/litellm')));
+  assert.match(inst.text, /Detected uv[\s\S]*relay-owned virtualenv at .*venv/);
+  assert.match(ok(s.run(['proxy', 'install'], '', env)).text, /already available/);
+  const rm = s.run(['proxy', 'start', 'litellm'], '', { ...env, RELAY_LITELLM_VENV: path.join(s.home, 'none') });
+  assert.notEqual(rm.status, 0);
 });
 
 test('interactive reorder preserves unspecified accounts and updates automation', t => {

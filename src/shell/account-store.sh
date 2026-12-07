@@ -170,9 +170,60 @@ require_codex() {
   exit 1
 }
 
+# LiteLLM: use one already on PATH, else relay's own venv (~/.claude-relay/litellm-venv).
+litellm_bin() {
+  local b
+  if b=$(command -v litellm 2>/dev/null) && [[ -n "${b}" ]]; then printf '%s' "${b}"; return 0; fi
+  [[ -x "${LITELLM_VENV}/bin/litellm" ]] && { printf '%s' "${LITELLM_VENV}/bin/litellm"; return 0; }
+  return 1
+}
+
+# uv on PATH, else its usual install spots (PATH is often minimal under launchd/IDEs).
+uv_bin() {
+  local u
+  if u=$(command -v uv 2>/dev/null) && [[ -n "${u}" ]]; then printf '%s' "${u}"; return 0; fi
+  for u in "${HOME}/.local/bin/uv" "${HOME}/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+    [[ -x "${u}" ]] && { printf '%s' "${u}"; return 0; }
+  done
+  return 1
+}
+
+# Installs 'litellm[proxy]' into relay's venv, with uv when available, else python3 -m venv.
+litellm_install() {
+  local py uv
+  mkdir -p "$(dirname "${LITELLM_VENV}")"
+  if uv=$(uv_bin); then
+    log "Detected uv (${uv}) — using it. Environment: a relay-owned virtualenv at ${LITELLM_VENV} (not your global Python)"
+    log "Installing 'litellm[proxy]' there (this can take a minute)…"
+    if "${uv}" venv "${LITELLM_VENV}" >/dev/null && "${uv}" pip install --python "${LITELLM_VENV}/bin/python" 'litellm[proxy]'; then :
+    else rm -rf "${LITELLM_VENV}"; err "uv could not install LiteLLM"; return 1; fi
+  else
+    py=$(command -v python3 || command -v python) || { err "Need uv or python3 to install LiteLLM (install uv: https://docs.astral.sh/uv/)"; return 1; }
+    log "uv not found — using ${py} -m venv. Environment: a relay-owned virtualenv at ${LITELLM_VENV} (not your global Python)"
+    log "Installing 'litellm[proxy]' there (this can take a few minutes)…"
+    if "${py}" -m venv "${LITELLM_VENV}" && "${LITELLM_VENV}/bin/python" -m pip install --quiet 'litellm[proxy]'; then :
+    else rm -rf "${LITELLM_VENV}"; err "pip could not install LiteLLM (needs Python 3.9+)"; return 1; fi
+  fi
+  [[ -x "${LITELLM_VENV}/bin/litellm" ]] || { err "LiteLLM install finished but no litellm binary was found"; return 1; }
+  ok "LiteLLM installed in ${LITELLM_VENV}  ${D}(binary: ${LITELLM_VENV}/bin/litellm — remove the folder to uninstall)${R}"
+}
+
+# Finds LiteLLM or offers to install it (asks on a terminal; RELAY_AUTO_INSTALL=1 skips the question).
+litellm_ensure() {
+  litellm_bin >/dev/null && return 0
+  local c=""
+  if [[ "${RELAY_AUTO_INSTALL:-}" == 1 ]]; then c=y
+  elif [[ -t 0 ]]; then
+    printf "  ${YL}LiteLLM is not installed.${R} Install it into relay's own venv now? (Y/n) "; read -r c || c=n
+    [[ -z "${c}" ]] && c=y
+  fi
+  [[ "${c}" == y || "${c}" == Y ]] || return 1
+  litellm_install
+}
+
 require_litellm() {
-  command -v litellm >/dev/null 2>&1 && return 0
-  err "litellm not found — install it with: pip install 'litellm[proxy]'"
+  litellm_ensure && return 0
+  err "litellm not found — run 'relay proxy install' (uses uv or a venv), or: pip install 'litellm[proxy]'"
   exit 1
 }
 
